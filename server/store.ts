@@ -8,9 +8,10 @@ import type { Principal } from './security.ts';
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type Payment = typeof payments.$inferSelect;
 
-export async function scope<T>(actor: Principal | null, access: 'player' | 'staff' | 'provider', work: (tx: Tx) => Promise<T>): Promise<T> {
+export async function scope<T>(actor: Principal | null, access: 'player' | 'staff' | 'provider' | 'bank-admin' | 'bank-player', work: (tx: Tx) => Promise<T>, bankMode?: Mode): Promise<T> {
   return db.transaction(async tx => {
     await tx.execute(sql`select set_config('volta.actor', ${actor?.id ?? ''}, true), set_config('volta.scope', ${access}, true)`);
+    if (bankMode) await tx.execute(sql`select set_config('volta.bank_mode', ${bankMode}, true)`);
     return work(tx);
   });
 }

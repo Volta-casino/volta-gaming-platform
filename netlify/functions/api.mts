@@ -24,7 +24,8 @@ export default async function api(request: Request, context: Context) {
   }
   const result = await handleExpress({version:'2.0', rawPath:url.pathname, rawQueryString:url.search.slice(1), headers:Object.fromEntries(request.headers),
     requestContext:{requestId:context.requestId, http:{method:request.method, sourceIp:context.ip}}, body:body.toString('base64'), isBase64Encoded:true,
-    voltaActor:actor, voltaProduction:context.deploy?.context === 'production' && context.deploy.published === true}, {}) as {
+    voltaActor:actor, voltaProduction:context.deploy?.context === 'production' && context.deploy.published === true,
+    voltaSandbox:context.deploy?.context === 'deploy-preview' || context.deploy?.context === 'dev'}, {}) as {
       headers:Record<string, string>; body:string; statusCode:number; isBase64Encoded:boolean;
     };
   const headers = new Headers(result.headers);

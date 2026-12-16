@@ -62,6 +62,8 @@ describe('Accounting and access', () => {
     assert.equal(payoutPosting('deposit','failed',400),null);
     assert.deepEqual(payoutPosting('deposit','succeeded',400),{available:400,pending:0,suffix:'settled',kind:'deposit_settled'});
     assert.deepEqual(payoutPosting('withdrawal','succeeded',400),{available:0,pending:-400,suffix:'settled',kind:'withdrawal_settled'});
+    assert.equal(payoutPosting('refund','pending',400),null);
+    assert.deepEqual(payoutPosting('refund','succeeded',400),{available:0,pending:-400,suffix:'settled',kind:'refund_settled'});
     assert.deepEqual(payoutPosting('refund','failed',400),{available:400,pending:-400,suffix:'release',kind:'refund_released'});
   });
 

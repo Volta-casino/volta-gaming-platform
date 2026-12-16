@@ -3,8 +3,8 @@ import { and, count, desc, eq, gte, isNotNull, sql } from 'drizzle-orm';
 import { auditLog, gameConfig, journal, payments, players, rounds } from '../db/schema.ts';
 import { catalogue } from '../src/catalogue.js';
 import { walletCurrency } from '../src/wallet-policy.js';
-import { settlementBankStatus } from './banking.ts';
-import { amountCents, commitment, DomainError, fail, resolveRound, uuid, walletMode } from './engine.ts';
+import { changeBankAccount, listBankAccounts } from './bank-store.ts';
+import { amountCents, commitment, DomainError, fail, requireSandbox, resolveRound, uuid, walletMode } from './engine.ts';
 import { can, type Principal } from './security.ts';
 import { createCommitment, active, audit, ledgerReport, paymentView, post, profile, readWallet, roundHistory, roundView, scope, settleRound } from './store.ts';
 import { dispatch, gatewayConfigured, handleWebhook, lockPayment, reconcile, requestPayment, requestRefund, reviewPayment } from './payments.ts';
@@ -17,8 +17,17 @@ app.use((_request, response, next) => {
   next();
 });
 
-const gatewayEvent = (request: Request) => (request as Request & {apiGateway?: {event?: {voltaActor?: Principal; voltaProduction?: boolean}}}).apiGateway?.event;
+const gatewayEvent = (request: Request) => (request as Request & {apiGateway?: {event?: {voltaActor?: Principal; voltaProduction?: boolean; voltaSandbox?: boolean}}}).apiGateway?.event;
 const user = (request: Request): Principal => gatewayEvent(request)?.voltaActor ?? fail(401, 'Sign in with a confirmed account.');
+const sandboxEnabled = (request: Request) => gatewayEvent(request)?.voltaProduction !== true && gatewayEvent(request)?.voltaSandbox === true;
+function allowSandbox(request: Request) {
+  if (!sandboxEnabled(request)) fail(403, 'Sandbox transactions are available only in isolated test environments.');
+}
+function bankMode(request: Request) {
+  if (gatewayEvent(request)?.voltaProduction === true) return 'live';
+  if (sandboxEnabled(request)) return 'sandbox';
+  return fail(403, 'Banking is not available on this deployment.');
+}
 function staff(request: Request, ...roles: string[]) {
   const actor = user(request);
   if (!can(actor, ...roles)) fail(403, 'This action requires a VOLTA staff role.');
@@ -30,11 +39,13 @@ function payload(request: Request): Record<string, unknown> {
 }
 
 app.post('/api/payments/webhook', express.raw({type:'application/json', limit:'24kb', inflate:false}), async (request, response) => {
+  allowSandbox(request);
   response.json(await handleWebhook(request.body, request.get('x-volta-timestamp'), request.get('x-volta-signature')));
 });
 app.use(express.json({limit:'24kb', inflate:false}));
 
-app.get('/api/status', (_request, response) => response.json({liveEnabled:false, sandboxPayments:gatewayConfigured(), permittedMarkets:[], currency:walletCurrency}));
+app.get('/api/status', (request, response) => response.json({liveEnabled:false, sandboxEnabled:sandboxEnabled(request),
+  sandboxPayments:sandboxEnabled(request) && gatewayConfigured(), permittedMarkets:[], currency:walletCurrency}));
 app.get('/api/me', async (request, response) => {
   const actor = user(request);
   const player = await scope(actor, 'player', tx => profile(tx, actor));
@@ -42,11 +53,13 @@ app.get('/api/me', async (request, response) => {
 });
 app.get('/api/wallet', async (request, response) => {
   const actor = user(request);
-  const mode = walletMode(request.query.mode);
+  const mode = walletMode(request.query.mode ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
+  if (mode === 'sandbox') allowSandbox(request);
   response.json(await scope(actor, 'player', tx => readWallet(tx, actor, mode)));
 });
 app.post('/api/wallet/sandbox-grant', async (request, response) => {
   const actor = user(request);
+  allowSandbox(request);
   const result = await scope(actor, 'player', async tx => {
     await active(tx, actor, 'sandbox');
     const added = await post(tx, actor.id, 'sandbox', 'first-sandbox-allocation', 'sandbox_allocation', 100000, 0);
@@ -55,12 +68,20 @@ app.post('/api/wallet/sandbox-grant', async (request, response) => {
   response.json(result);
 });
 app.post('/api/payments/deposit', async (request, response) => {
+  const actor = user(request);
   const body = payload(request);
-  response.json(await requestPayment(user(request), walletMode(body.mode), 'deposit', body));
+  const mode = walletMode(body.mode);
+  requireSandbox(mode);
+  allowSandbox(request);
+  response.json(await requestPayment(actor, mode, 'deposit', body));
 });
 app.post('/api/payments/withdrawal', async (request, response) => {
+  const actor = user(request);
   const body = payload(request);
-  response.json(await requestPayment(user(request), walletMode(body.mode), 'withdrawal', body));
+  const mode = walletMode(body.mode);
+  requireSandbox(mode);
+  allowSandbox(request);
+  response.json(await requestPayment(actor, mode, 'withdrawal', body));
 });
 app.get('/api/rounds', async (request, response) => {
   const actor = user(request);
@@ -69,11 +90,13 @@ app.get('/api/rounds', async (request, response) => {
 app.post('/api/rounds/commit', async (request, response) => {
   const actor = user(request);
   const body = payload(request);
+  allowSandbox(request);
   response.json(await scope(actor, 'player', tx => createCommitment(tx, actor, walletMode(body.mode), body.game)));
 });
 app.post('/api/rounds/settle', async (request, response) => {
   const actor = user(request);
   const body = payload(request);
+  allowSandbox(request);
   response.json(await scope(actor, 'player', tx => settleRound(tx, actor, walletMode(body.mode), body)));
 });
 app.post('/api/rounds/verify', async (request, response) => {
@@ -90,10 +113,10 @@ app.post('/api/rounds/verify', async (request, response) => {
   response.json({verified: commitment(row.serverSeed) === row.commitment && row.payout === recalculated.payout && recalculated.multiplier === expected?.multiplier && originalHash === recalculatedHash, ...roundView(row)});
 });
 
-app.get('/api/admin/banking', (request, response) => {
-  staff(request, 'volta-admin');
-  response.json(settlementBankStatus(gatewayEvent(request)?.voltaProduction === true));
-});
+app.get('/api/admin/banking', async (request, response) => response.json(await listBankAccounts(staff(request, 'volta-admin'), true, bankMode(request))));
+app.post('/api/admin/banking', async (request, response) => response.json(await changeBankAccount(staff(request, 'volta-admin'), true, bankMode(request), payload(request))));
+app.get('/api/banking', async (request, response) => response.json(await listBankAccounts(user(request), false, bankMode(request))));
+app.post('/api/banking', async (request, response) => response.json(await changeBankAccount(user(request), false, bankMode(request), payload(request))));
 
 app.get('/api/admin', async (request, response) => {
   const actor = staff(request, 'volta-finance','volta-risk','volta-games','volta-auditor');
@@ -114,7 +137,9 @@ app.get('/api/admin', async (request, response) => {
         .groupBy(payments.userId).having(sql`count(*) >= 3 or sum(${payments.amount}) >= 50000`).limit(50) : [],
       finance ? tx.select().from(journal).where(and(eq(journal.mode,mode),eq(journal.kind,'game_payout'))).orderBy(desc(journal.createdAt)).limit(50) : [],
     ]);
-    return {mode, roles:actor.roles, account:actor.id, payments:requestRows.map(row => ({...paymentView(row), userId:row.userId, requestedBy:row.requestedBy})),
+    return {mode, roles:actor.roles, account:actor.id, payments:requestRows.map(row => ({...paymentView(row),
+      ...(row.mode === 'sandbox' && !sandboxEnabled(request) ? {currency:null, unit:'test_units', checkout:null} : {}),
+      userId:row.userId, requestedBy:row.requestedBy})),
       rounds:roundRows.map(row => ({...roundView(row), userId:row.userId})), players:playerRows, report,
       games:games ? catalogue.map(game => ({id:game.id, name:game.name, enabled:config.find(item => item.game === game.id)?.enabled ?? true, maximum:config.find(item => item.game === game.id)?.maximum ?? 10000})) : [],
       logs, alerts, payouts:payoutRows};
@@ -136,6 +161,7 @@ app.post('/api/admin/players/:id', async (request, response) => {
 });
 app.post('/api/admin/games/:id', async (request, response) => {
   const actor = staff(request, 'volta-games');
+  allowSandbox(request);
   const body = payload(request);
   const mode = walletMode(body.mode);
   const id = request.params.id;
@@ -154,6 +180,8 @@ app.post('/api/admin/payments/:id/:action', async (request, response) => {
   const body = payload(request);
   const mode = walletMode(body.mode);
   const action = request.params.action;
+  requireSandbox(mode);
+  allowSandbox(request);
   if (action === 'approve' || action === 'reject') return response.json(await reviewPayment(actor, mode, id, action));
   if (action === 'refund') return response.json(await requestRefund(actor, mode, id));
   const row = await scope(actor, 'staff', tx => lockPayment(tx, id, mode));
