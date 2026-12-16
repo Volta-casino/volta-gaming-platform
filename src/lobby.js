@@ -1,20 +1,23 @@
 import { acceptInvite, getUser, login, logout, requestPasswordRecovery, signup, updateUser } from '@netlify/identity';
-import { confirmationOrigin, processAuthCallback } from './auth.js';
+import { processAuthCallback } from './auth.js';
 import { catalogue } from './catalogue.js';
-import { api, brand, cents, date, errorText, escapeHtml as escape, human, icon, image, money, notice } from './shared.js';
-import { centsPerUnit, paymentLimits, walletCurrency } from './wallet-policy.js';
+import { api, brand, cents, date, errorText, escapeHtml as escape, human, icon, image, money as formatAmount, notice } from './shared.js';
+import { bankData, bankForm, bankPreview, bankRecords, bankVerificationNote, bankingUnavailable } from './banking.js';
+import { centsPerUnit, paymentLimits } from './wallet-policy.js';
 
 const app = document.querySelector('#app');
 const filters = [['All games','Grid2X2'],['Crash','Flame'],['Instant','Zap'],['Slots','Dices'],['Draw','Crosshair']];
-const sandbox = `<span class="sandbox-badge"><i></i> Sandbox mode</span>`;
+const sandbox = `<span class="sandbox-badge" id="environment-badge"><i></i> Payments disabled</span>`;
+const money = (value) => formatAmount(value, 'sandbox');
 const nav = (label, glyph, action, active = false) => `<button class="nav-item ${active ? 'is-active' : ''}" data-action="${action}">${icon(glyph)}<span>${label}</span>${active ? '<span class="nav-pip"></span>' : ''}</button>`;
 let session = null;
-let status = {sandboxPayments:false};
+let status = {sandboxEnabled:false,sandboxPayments:false};
 let category = 'All games';
 let viewVersion = 0;
 let current = null;
 let paymentAttempt = null;
 let inviteToken = null;
+let bankingView = null;
 
 app.innerHTML = `
   <aside class="sidebar" id="sidebar" aria-label="Main navigation">
@@ -27,11 +30,11 @@ app.innerHTML = `
         ${filters.slice(1).map(([name,glyph])=>nav(name,glyph,`filter:${name}`)).join('')}
       </div>
       <div class="nav-group"><div class="nav-caption">ACCOUNT</div>
-        ${nav('My wallet','Wallet','wallet')}${nav('Round history','History','history')}
+        ${nav('My wallet','Wallet','wallet')}${nav('Bank accounts','ShieldCheck','banking')}${nav('Round history','History','history')}
         <a class="nav-item staff-nav" href="/admin/" hidden>${icon('ShieldCheck')}<span>Operations</span></a>
       </div>
     </div>
-    <div class="sidebar-footer"><button class="environment-card" data-action="status">${icon('LockKeyhole')}<span><strong>Live money locked</strong><small>Sandbox access only</small></span>${icon('ChevronRight','env-chevron')}</button></div>
+    <div class="sidebar-footer"><button class="environment-card" data-action="status">${icon('LockKeyhole')}<span><strong>Live money locked</strong><small>No real-money transactions</small></span>${icon('ChevronRight','env-chevron')}</button></div>
   </aside>
   <div class="workspace">
     <header class="topbar">
@@ -46,22 +49,22 @@ app.innerHTML = `
         <div class="hero-content">
           <div class="hero-kicker"><span></span> THE VOLTA ARCADE</div>
           <h1 id="hero-title">THE GAME<br>IS <em>ON.</em></h1>
-          <p>Ten original games. Every round server-verified.<br class="desktop-break"> Take the controls in the VOLTA sandbox.</p>
-          <div class="hero-actions"><button class="button primary" data-action="game:aviator">${icon('Zap')} Play Aviator</button><button class="button ghost" data-action="originals">Explore games ${icon('ArrowRight')}</button></div>
+          <p>Ten original games. Every settled round server-verified.<br class="desktop-break"> Explore the VOLTA catalogue.</p>
+          <div class="hero-actions"><button class="button primary" data-action="game:aviator">${icon('Zap')} View Aviator</button><button class="button ghost" data-action="originals">Explore games ${icon('ArrowRight')}</button></div>
         </div>
         <div class="hero-index"><span>01 / 10</span><strong>AVIATOR</strong></div>
       </section>
       <section class="feature-strip" aria-label="Platform features">
         <button data-action="fairness">${icon('ShieldCheck')}<span><strong>Provably fair rounds</strong><small>Verify the seed after every game</small></span></button>
         <button data-action="wallet">${icon('Wallet')}<span><strong>Transparent wallet</strong><small>Every movement recorded</small></span></button>
-        <button data-action="status">${icon('LockKeyhole')}<span><strong>Sandbox environment</strong><small>No live transactions enabled</small></span></button>
+        <button data-action="status">${icon('LockKeyhole')}<span><strong>Platform status</strong><small>No live transactions enabled</small></span></button>
       </section>
       <section class="catalogue" id="games" aria-labelledby="game-title">
         <div class="section-head"><div><div class="eyebrow">THE GAME FLOOR</div><h2 id="game-title">VOLTA Originals</h2></div><span class="game-count" id="game-count" aria-live="polite"></span></div>
         <div class="filters" aria-label="Filter games"></div>
         <div class="game-grid"></div>
       </section>
-      <footer class="footer"><a class="brand" href="/">${brand}</a><span>Original games · Sandbox only</span><a href="/admin/">Operations</a><button class="text-button" data-action="status">Platform status</button></footer>
+      <footer class="footer"><a class="brand" href="/">${brand}</a><span>Original games · No real-money play</span><a href="/admin/">Operations</a><button class="text-button" data-action="status">Platform status</button></footer>
     </main>
   </div>
   <dialog id="panel" aria-labelledby="panel-title"><div class="dialog-shell"><button class="icon-button dialog-close" data-action="close" aria-label="Close dialog">${icon('X')}</button><div class="dialog-body"></div></div></dialog>`;
@@ -105,7 +108,7 @@ function showAuth(kind, next = null) {
   const recovery = kind === 'recover';
   const reset = kind === 'reset' || kind === 'invite';
   const heading = registration ? 'Create an account' : recovery ? 'Reset your password' : reset ? 'Choose a new password' : 'Log in to VOLTA';
-  const signupIntro = `Create an account for the sandbox. Confirm your email before signing in.${location.origin === confirmationOrigin ? '' : ` The confirmation email opens ${new URL(confirmationOrigin).hostname}, not this preview.`}`;
+  const signupIntro = 'Create a VOLTA account. Confirm your email before signing in. Confirmation links open the main VOLTA site.';
   show(`${title('VOLTA ACCOUNT',heading,registration ? signupIntro : '')}
     <form id="auth-form" data-kind="${kind}" data-next="${escape(next)}" class="form-stack">
       ${reset ? '' : '<label>Email address<input name="email" type="email" autocomplete="email" required></label>'}
@@ -115,9 +118,8 @@ function showAuth(kind, next = null) {
 }
 
 function showStatus() {
-  show(`${title('PLATFORM STATUS','Live money is locked','VOLTA is currently operating in a sandbox. Sandbox balances have no cash value and cannot be redeemed for real money.')}
-    <div class="detail-box">${detail('Game wallet','Sandbox available')}${detail('Permitted live markets','None enabled')}${detail('Live payment processing','Disabled')}${detail('Sandbox gateway',status.sandboxPayments?'Configured · integration unverified':'Not configured')}</div>
-    <p class="dialog-intro">Live access requires confirmed licensing, provider approval, age and identity verification, and geolocation controls.</p>`);
+  show(`${title('PLATFORM STATUS','Live money is locked',status.sandboxEnabled?'Test units have no cash value and cannot be converted to INR.':'Deposits, withdrawals, and paid play are unavailable.')}
+    <div class="detail-box">${detail('Currency','INR (₹)')}${detail('Permitted live markets','None enabled')}${detail('Live payment processing','Disabled')}${status.sandboxEnabled?detail('Test gateway',status.sandboxPayments?'Configured · integration unverified':'Not configured'):''}</div>`);
 }
 
 function showFairness() {
@@ -126,31 +128,55 @@ function showFairness() {
     <button class="button primary" data-action="history">${icon('History')} Round history</button>`);
 }
 
-async function showWallet(mode = 'sandbox') {
+async function showWallet(mode) {
   if (!session) return showAuth('login','wallet');
   const version = show(`${title('ACCOUNT','My wallet')}<div class="empty">Loading your wallet…</div>`);
   try {
-    const [data, availability] = await Promise.all([api(`/wallet?mode=${mode}`),api('/status')]);
-    status = availability;
+    status = await api('/status');
+    mode = status.sandboxEnabled ? (mode ?? 'sandbox') : 'live';
+    const data = await api(`/wallet?mode=${mode}`);
     if (version !== viewVersion || !panel.open) return;
+    const money = (value) => formatAmount(value, mode);
     const limited = mode === 'live' || !status.sandboxPayments || session.suspended;
-    dialogBody.innerHTML = `${title('ACCOUNT','My wallet',mode==='sandbox'?'Sandbox USD only. Funds have no cash value.':'Live USD balances are kept separately. Live transactions are disabled.')}
-      <div class="filters wallet-tabs"><button class="filter ${mode==='sandbox'?'is-active':''}" data-action="wallet:sandbox" aria-pressed="${mode==='sandbox'}">Sandbox USD</button><button class="filter ${mode==='live'?'is-active':''}" data-action="wallet:live" aria-pressed="${mode==='live'}">${icon('LockKeyhole')} Live USD</button></div>
+    dialogBody.innerHTML = `${title('ACCOUNT','My wallet',mode==='sandbox'?'Test units only. No cash value.':'INR deposits, withdrawals, and payouts are disabled. No test units are included in this balance.')}
+      ${status.sandboxEnabled?`<div class="filters wallet-tabs"><button class="filter ${mode==='sandbox'?'is-active':''}" data-action="wallet:sandbox" aria-pressed="${mode==='sandbox'}">Test units</button><button class="filter ${mode==='live'?'is-active':''}" data-action="wallet:live" aria-pressed="${mode==='live'}">${icon('LockKeyhole')} INR</button></div>`:''}
       <div class="balance-grid"><div><span>Available balance</span><strong>${money(data.available)}</strong></div><div><span>Pending outflows</span><strong>${money(data.pending)}</strong></div></div>
       ${data.incoming?`<p class="dialog-intro">Deposits awaiting confirmation: ${money(data.incoming)} (not available to bet).</p>`:''}
-      <div class="wallet-actions"><button class="button primary" data-action="payment:deposit" ${limited?'disabled':''}>${icon('ArrowDownLeft')} Deposit</button><button class="button secondary" data-action="payment:withdrawal" ${limited?'disabled':''}>${icon('ArrowUpRight')} Withdraw</button>
-      ${mode==='sandbox'&&!session.suspended?'<button class="text-button" data-action="grant">Claim $1,000 sandbox funds</button>':''}</div>
-      ${limited?`<p class="notice info">${session.suspended?'This account is restricted.':mode==='live'?'Live transactions are disabled.':'Sandbox deposits and withdrawals require an approved sandbox gateway.'}</p>`:''}${message}
+      ${mode==='sandbox'?`<div class="wallet-actions"><button class="button primary" data-action="payment:deposit" ${limited?'disabled':''}>${icon('ArrowDownLeft')} Test deposit</button><button class="button secondary" data-action="payment:withdrawal" ${limited?'disabled':''}>${icon('ArrowUpRight')} Test withdrawal</button>${!session.suspended?'<button class="text-button" data-action="grant">Claim 1,000 test units</button>':''}</div>`:`<button class="button secondary" data-action="banking">${icon('ShieldCheck')} Manage bank accounts</button>`}
+      ${limited&&mode==='sandbox'?`<p class="notice info">${session.suspended?'This account is restricted.':'Test deposits and withdrawals require an approved sandbox gateway.'}</p>`:''}${message}
       <h3>Payment requests</h3>${data.payments.length?`<div class="record-list">${data.payments.map(row=>`<div class="record"><div><strong>${escape(human(row.kind))} · ${money(row.amount)}</strong><small>${escape(row.id)} · ${date(row.createdAt)}</small></div><div><span class="state-tag">${escape(row.status)}</span>${row.checkout?` <a class="text-button" href="${escape(row.checkout)}" rel="noreferrer">Checkout</a>`:''}</div></div>`).join('')}</div>`:'<div class="empty">No payment requests yet.</div>'}
       <h3>Transaction history</h3>${data.entries.length?`<div class="record-list">${data.entries.map(row=>`<div class="record"><div><strong>${escape(human(row.kind))}</strong><small>${escape(row.id)} · ${date(row.createdAt)}</small></div><div><strong>${row.available>0?'+':''}${money(row.available)}</strong>${row.pending ? `<small>${row.pending>0?'+':''}${money(row.pending)} pending</small>`:''}</div></div>`).join('')}</div>`:'<div class="empty">No ledger movements in this wallet.</div>'}`;
   } catch (error) { if (version===viewVersion) dialogBody.innerHTML = `${title('ACCOUNT','My wallet')}<p class="notice error">${escape(errorText(error))}</p>`; }
 }
 
+function renderBanking() {
+  const {data, editor} = bankingView;
+  dialogBody.innerHTML = `${title('ACCOUNT','Bank accounts & UPI','Your saved destinations are masked. Details are encrypted and are not shared with other players.')}
+    ${data.mode==='sandbox'?bankPreview:''}${data.encryptionReady?'':bankingUnavailable}
+    ${editor?bankForm(editor,'data-action',false):data.encryptionReady&&!session.suspended?'<div class="wallet-actions"><button class="button primary" data-action="bank:add">Add bank account</button><button class="button secondary" data-action="bank:upi">Add UPI ID</button></div>':''}
+    ${bankRecords(data.accounts,'data-action',{canEdit:data.encryptionReady&&!session.suspended})}${bankVerificationNote}${message}`;
+}
+
+async function showBanking() {
+  if (!session) return showAuth('login','banking');
+  bankingView = null;
+  const version = show(`${title('ACCOUNT','Bank accounts & UPI')}<div class="empty">Loading saved accounts…</div>`);
+  try {
+    const data = await api('/banking');
+    if (version !== viewVersion || !panel.open) return;
+    bankingView = {data,editor:null};
+    renderBanking();
+  } catch(error) {
+    if (version === viewVersion) dialogBody.innerHTML = `${title('ACCOUNT','Bank accounts & UPI')}<p class="notice error">${escape(errorText(error))}</p>`;
+  }
+}
+
 function showPayment(kind) {
+  if (!status.sandboxEnabled) return showStatus();
   const deposit = kind==='deposit';
   const {min, max} = paymentLimits[kind];
   show(`${title('SANDBOX WALLET',kind==='deposit'?'Request a deposit':'Request a withdrawal',kind==='deposit'?'An approved sandbox gateway issues checkout. Only a verified settlement updates your balance.':'Funds move from available to pending until an independent reviewer approves or rejects the request.')}
-    <form id="payment-form" class="form-stack" data-kind="${kind}"><label>Amount in ${walletCurrency}<input name="amount" inputmode="decimal" placeholder="${deposit?(min/centsPerUnit).toFixed(2):'10.00'}" ${deposit?'aria-describedby="deposit-limit"':''} required></label>
+    <form id="payment-form" class="form-stack" data-kind="${kind}"><label>Amount in test units<input name="amount" inputmode="decimal" placeholder="${deposit?(min/centsPerUnit).toFixed(2):'10.00'}" ${deposit?'aria-describedby="deposit-limit"':''} required></label>
     ${deposit?`<p class="dialog-intro" id="deposit-limit">${min===max?`Deposit amount: ${money(min)} (minimum and per-request maximum).`:`Minimum deposit: ${money(min)}. Maximum per request: ${money(max)}.`}</p>`:''}
     ${kind==='withdrawal'?'<label>Sandbox payout destination token<input name="destination" maxlength="180" required></label>':''}
     <button class="button primary">Submit request ${icon('ArrowRight')}</button>${message}</form><button class="text-button" data-action="wallet">Back to wallet</button>`);
@@ -161,9 +187,9 @@ function drawGame() {
   const canPlay = Boolean(session && !session.suspended);
   const label = (gameId) => catalogue.find(item=>item.id===gameId)?.name ?? gameId;
   dialogBody.innerHTML = `${title(`${escape(game.category.toUpperCase())} · VOLTA ORIGINAL`,escape(game.name),escape(game.instructions))}
-    <div class="game-stage" style="--game-hue:${game.hue}"><img src="${image(game.id,360)}" width="264" height="374" alt=""><div><span class="sandbox-badge"><i></i> Sandbox USD</span><strong>${result ? (result.payout === 0 ? 'No payout' : `${money(result.payout)} payout`) : escape(label(game.id))}</strong>${result ? `<small>${Object.entries(result.outcome.result).map(([key,value])=>`${escape(human(key))}: ${escape(Array.isArray(value)?value.join(', '):value)}`).join(' · ')}</small>` : '<small>Outcomes and balances are settled on the server.</small>'}</div></div>
+    <div class="game-stage" style="--game-hue:${game.hue}"><img src="${image(game.id,360)}" width="264" height="374" alt=""><div><span class="sandbox-badge"><i></i> Test units only</span><strong>${result ? (result.payout === 0 ? 'No payout' : `${money(result.payout)} payout`) : escape(label(game.id))}</strong>${result ? `<small>${Object.entries(result.outcome.result).map(([key,value])=>`${escape(human(key))}: ${escape(Array.isArray(value)?value.join(', '):value)}`).join(' · ')}</small>` : '<small>Outcomes and balances are settled on the server.</small>'}</div></div>
     ${canPlay ? (result ? `<div class="detail-box">${detail('Round ID',`<code>${escape(result.id)}</code>`)}${detail('Entry fee',money(result.stake))}${detail('Multiplier',`${(result.outcome.multiplier/100).toFixed(2)}×`)}</div><div class="wallet-actions"><button class="button primary" data-action="game:${game.id}">New round</button><button class="button secondary" data-action="verify:${result.id}">Verify round</button></div>`
-    : `<form id="game-form" class="form-stack"><div class="field-grid"><label>Stake (USD)<input name="amount" inputmode="decimal" value="${escape(input?.amount ?? '1.00')}" required></label><label>Your selection<select name="selection">${game.choices.map(([value,text])=>`<option value="${value}" ${input?.selection===value?'selected':''}>${text}</option>`).join('')}</select></label></div>
+    : `<form id="game-form" class="form-stack"><div class="field-grid"><label>Stake (test units)<input name="amount" inputmode="decimal" value="${escape(input?.amount ?? '1.00')}" required></label><label>Your selection<select name="selection">${game.choices.map(([value,text])=>`<option value="${value}" ${input?.selection===value?'selected':''}>${text}</option>`).join('')}</select></label></div>
       <label>Client seed<input name="clientSeed" pattern="[a-zA-Z0-9._\\-]{8,80}" minlength="8" maxlength="80" value="${escape(input?.clientSeed ?? current.seed)}" required></label>
       <div class="commitment"><span>Server commitment</span><code>${proof ? escape(proof.commitment) : 'Requesting a commitment…'}</code></div><div class="wallet-actions"><button class="button primary" ${proof?'':'disabled'}>Settle round ${icon('Zap')}</button><button type="button" class="text-button" data-action="wallet">Open sandbox wallet</button></div></form>`)
     : session?.suspended ? '<p class="notice error">This account is restricted.</p>' : '<button class="button primary" data-action="login-game">Log in to play</button>'}${message}`;
@@ -172,6 +198,8 @@ function drawGame() {
 async function showGame(id) {
   const game = catalogue.find(item=>item.id===id);
   if (!game) return;
+  if (!status.sandboxEnabled) return show(`${title(`${escape(game.category.toUpperCase())} · VOLTA ORIGINAL`,escape(game.name),escape(game.instructions))}
+    <div class="game-stage" style="--game-hue:${game.hue}"><img src="${image(game.id,360)}" width="264" height="374" alt=""><div><strong>${escape(game.name)}</strong><small>Paid play is unavailable.</small></div></div>`);
   const version = show('');
   current = {game, seed:crypto.randomUUID(), proof:null, result:null};
   drawGame();
@@ -225,11 +253,31 @@ async function action(value, button) {
   if (name==='status') return showStatus();
   if (name==='fairness') return showFairness();
   if (name==='wallet') return showWallet(option);
+  if (name==='banking') return showBanking();
+  if (name==='bank' && bankingView) {
+    const account = bankingView.data.accounts.find(item=>item.id===button.dataset.bankId);
+    if (option==='verify') {
+      const version = viewVersion;
+      button.disabled=true;
+      try {
+        await api('/banking',{action:'verify',...bankData(button)});
+        if (version!==viewVersion) return;
+        await showBanking();
+        if (version+1===viewVersion) notice(dialogBody.querySelector('[data-notice]'),'Verification request recorded. No provider has received it.','info');
+      } catch(error) { if(version===viewVersion) notice(dialogBody.querySelector('[data-notice]'),errorText(error)); }
+      finally { button.disabled=false; }
+    } else {
+      bankingView.editor=option==='cancel'?null:{account,method:account?.method ?? (option==='upi'?'upi':'bank'),remove:option==='remove'};
+      renderBanking();
+      dialogBody.querySelector('.bank-form input:not([type="hidden"]), .bank-form button')?.focus();
+    }
+    return;
+  }
   if (name==='history') return showHistory();
   if (name==='game') return showGame(option);
   if (name==='verify') return verify(option);
   if (name==='payment') return showPayment(option);
-  if (name==='logout') { try { await logout(); session=null; renderSession(); if (panel.open) panel.close(); } catch (error) { show(`${title('ACCOUNT','Could not log out')}<p class="notice error">${escape(errorText(error))}</p>`); } return; }
+  if (name==='logout') { try { await logout(); session=null; bankingView=null; renderSession(); if (panel.open) panel.close(); } catch (error) { show(`${title('ACCOUNT','Could not log out')}<p class="notice error">${escape(errorText(error))}</p>`); } return; }
   if (name==='grant') {
     button.disabled = true;
     try { const result = await api('/wallet/sandbox-grant',{}); await showWallet(); notice(dialogBody.querySelector('[data-notice]'),result.added?'Sandbox funds recorded in your ledger.':'This account already claimed its sandbox allocation.','info'); }
@@ -254,14 +302,14 @@ app.addEventListener('click', event => {
   if (button && !button.disabled) action(button.dataset.action,button);
   if (event.target===panel) panel.close();
 });
-panel.addEventListener('close',()=>{viewVersion++;});
+panel.addEventListener('close',()=>{viewVersion++; bankingView=null; dialogBody.replaceChildren();});
 search.addEventListener('input',renderGames);
 search.addEventListener('keydown',event=>{if(event.key==='Enter') document.querySelector('#games').scrollIntoView({behavior:'smooth'});});
 document.addEventListener('keydown',event=>{if(event.key==='/'&&!panel.open&&!event.target.closest('input,textarea,select,[contenteditable]')){event.preventDefault();search.focus();}});
 
 app.addEventListener('submit', async event => {
   const form = event.target;
-  if (!['auth-form','payment-form','game-form'].includes(form.id)) return;
+  if (!['auth-form','payment-form','game-form'].includes(form.id)&&!form.dataset.bankForm) return;
   event.preventDefault();
   const button = form.querySelector('button[type="submit"],button:not([type])');
   const target = dialogBody.querySelector('[data-notice]');
@@ -292,6 +340,13 @@ app.addEventListener('submit', async event => {
       }
       if (version!==viewVersion) return;
       if (next) await action(next,button); else panel.close();
+    } else if (form.dataset.bankForm) {
+      const editor=bankingView.editor;
+      await api('/banking',{...values,action:editor.remove?'remove':editor.account?'edit':'add',id:editor.account?.id,revision:editor.account?.revision});
+      form.reset();
+      if (version!==viewVersion) return;
+      await showBanking();
+      if (version+1===viewVersion) notice(dialogBody.querySelector('[data-notice]'),'Bank account updated.','info');
     } else if (form.id==='payment-form') {
       const kind = form.dataset.kind;
       const amount = cents(values.amount);
@@ -318,7 +373,10 @@ app.addEventListener('submit', async event => {
 
 renderSession();
 renderGames();
-api('/status').then(result=>{status=result;}).catch(()=>{});
+api('/status').then(result=>{
+  status=result;
+  if (result.sandboxEnabled) document.querySelector('#environment-badge').innerHTML='<i></i> Isolated test environment';
+}).catch(()=>{});
 try {
   const callback = await processAuthCallback();
   if (callback?.user || await getUser()) {

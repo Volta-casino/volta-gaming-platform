@@ -1,7 +1,5 @@
 import { handleAuthCallback } from '@netlify/identity';
 
-export const confirmationOrigin = 'https://volta-gaming-platform.netlify.app';
-
 const clearAuthFragment = () => history.replaceState(history.state, '', location.pathname + location.search);
 
 export async function processAuthCallback() {

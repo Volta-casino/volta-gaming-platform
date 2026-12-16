@@ -1,6 +1,6 @@
 import { and, eq } from 'drizzle-orm';
 import { payments, webhookEvents } from '../db/schema.ts';
-import { centsPerUnit, paymentLimits, walletCurrency } from '../src/wallet-policy.js';
+import { centsPerUnit, paymentLimits, sandboxGatewayCurrency } from '../src/wallet-policy.js';
 import { amountCents, fail, payoutPosting, requireSandbox, uuid, type Mode } from './engine.ts';
 import { independentReviewer, verifySignature, type Principal } from './security.ts';
 import { active, audit, paymentView, post, scope, type Payment, type Tx } from './store.ts';
@@ -47,8 +47,8 @@ export async function requestPayment(actor: Principal, mode: Mode, kind: 'deposi
       if (existing.amount !== amount || existing.destination !== destination) fail(409, 'The request key was already used with different payment details.');
       return existing;
     }
-    if (amount < limits.min) fail(400, `The minimum deposit is ${walletCurrency} ${(limits.min / centsPerUnit).toLocaleString('en-US')}.`);
-    const [created] = await tx.insert(payments).values({userId: actor.id, mode, kind, amount, requestKey, destination: typeof destination === 'string' ? destination : null, requestedBy: actor.id}).returning();
+    if (amount < limits.min) fail(400, `The minimum test deposit is ${(limits.min / centsPerUnit).toLocaleString('en-IN')} test units.`);
+    const [created] = await tx.insert(payments).values({userId: actor.id, mode, kind, amount, currency:sandboxGatewayCurrency, requestKey, destination: typeof destination === 'string' ? destination : null, requestedBy: actor.id}).returning();
     if (kind === 'withdrawal') await post(tx, actor.id, mode, `${created.id}:hold`, 'withdrawal_hold', -amount, amount);
     await audit(tx, actor, mode, `${kind}_requested`, created.id, {amount});
     return created;
@@ -65,7 +65,7 @@ export async function requestRefund(actor: Principal, mode: Mode, parentId: stri
     if (parent.kind !== 'deposit' || parent.status !== 'succeeded' || !parent.providerId) fail(409, 'Only a verified, settled deposit can be refunded.');
     const [existing] = await tx.select().from(payments).where(and(eq(payments.mode, mode), eq(payments.parentId, parentId)));
     if (existing) return paymentView(existing);
-    const [refund] = await tx.insert(payments).values({userId: parent.userId, mode, kind: 'refund', amount: parent.amount, requestKey: parentId, parentId, requestedBy: actor.id}).returning();
+    const [refund] = await tx.insert(payments).values({userId: parent.userId, mode, kind: 'refund', amount: parent.amount, currency:parent.currency, requestKey: parentId, parentId, requestedBy: actor.id}).returning();
     await post(tx, parent.userId, mode, `${refund.id}:hold`, 'refund_hold', -parent.amount, parent.amount);
     await audit(tx, actor, mode, 'refund_requested', refund.id, {parentId});
     return paymentView(refund);
@@ -90,10 +90,10 @@ export async function reviewPayment(actor: Principal, mode: Mode, id: string, de
 
 type RemotePayment = {id: string; reference: string; environment: 'sandbox'; kind: string; amount: number; currency: string; status: 'pending'|'succeeded'|'failed'; checkout?: string};
 
-function parseRemote(input: unknown, row: Payment, checkoutOrigin: string | null): RemotePayment {
+export function parseRemote(input: unknown, row: Payment, checkoutOrigin: string | null): RemotePayment {
   const remote = input as RemotePayment;
   if (!remote || !opaque(remote.id) || remote.reference !== row.id || remote.environment !== 'sandbox' || remote.kind !== row.kind ||
-      remote.amount !== row.amount || remote.currency !== 'USD' || !['pending','succeeded','failed'].includes(remote.status) ||
+      remote.amount !== row.amount || remote.currency !== sandboxGatewayCurrency || remote.currency !== row.currency || !['pending','succeeded','failed'].includes(remote.status) ||
       (row.providerId && remote.id !== row.providerId)) return fail(502, 'The gateway returned inconsistent payment details. Funds were not changed.');
   let checkout: string | undefined;
   if (remote.checkout) {
