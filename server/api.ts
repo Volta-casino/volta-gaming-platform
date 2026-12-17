@@ -8,6 +8,10 @@ import { amountCents, commitment, DomainError, fail, requireSandbox, resolveRoun
 import { can, type Principal } from './security.ts';
 import { createCommitment, active, audit, ledgerReport, paymentView, post, profile, readWallet, roundHistory, roundView, scope, settleRound } from './store.ts';
 import { dispatch, gatewayConfigured, handleWebhook, lockPayment, reconcile, requestPayment, requestRefund, reviewPayment } from './payments.ts';
+import { listPayAccounts, readPayAccount } from './pay-accounts.ts';
+import { sandboxProvider } from './payment-provider.ts';
+import { changeReward, getRewards, manageRewards, requestReward, rewardOperations } from './rewards.ts';
+import { sandboxGatewayCurrency } from '../src/wallet-policy.js';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -38,7 +42,7 @@ function payload(request: Request): Record<string, unknown> {
   return request.body;
 }
 
-app.post('/api/payments/webhook', express.raw({type:'application/json', limit:'24kb', inflate:false}), async (request, response) => {
+app.post(['/api/payments/webhook', `/api/payments/webhooks/${sandboxProvider}`], express.raw({type:'application/json', limit:'24kb', inflate:false}), async (request, response) => {
   allowSandbox(request);
   response.json(await handleWebhook(request.body, request.get('x-volta-timestamp'), request.get('x-volta-signature')));
 });
@@ -55,8 +59,56 @@ app.get('/api/wallet', async (request, response) => {
   const actor = user(request);
   const mode = walletMode(request.query.mode ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
   if (mode === 'sandbox') allowSandbox(request);
-  response.json(await scope(actor, 'player', tx => readWallet(tx, actor, mode)));
+  const wallet = await scope(actor, 'player', tx => readWallet(tx, actor, mode));
+  response.json({...wallet, currency:mode === 'sandbox' ? sandboxGatewayCurrency : walletCurrency,
+    ...(mode === 'live' ? {account:await readPayAccount(actor)} : {})});
 });
+app.post('/api/wallet/account', async (request,response) => response.json(await readPayAccount(user(request),true)));
+app.get('/api/wallet/transactions', async (request,response) => {
+  const actor = user(request);
+  const mode = walletMode(request.query.mode ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
+  if (mode === 'sandbox') allowSandbox(request);
+  const entries = await scope(actor,'player',tx => tx.select().from(journal).where(and(eq(journal.userId,actor.id),eq(journal.mode,mode)))
+    .orderBy(desc(journal.createdAt),desc(journal.id)).limit(100));
+  response.json({mode,currency:mode === 'live' ? walletCurrency : sandboxGatewayCurrency,entries});
+});
+app.post('/api/payments/orders', async (request,response) => {
+  const actor = user(request);
+  const body = payload(request);
+  requireSandbox(walletMode(body.mode ?? 'live'));
+  allowSandbox(request);
+  if (body.currency !== sandboxGatewayCurrency) return fail(400,'The test gateway accepts USD test units only.');
+  response.json(await requestPayment(actor,'sandbox','deposit',{amount:body.amountMinor,requestKey:body.requestKey}));
+});
+app.get('/api/payments/orders/:id', async (request,response) => {
+  const actor = user(request);
+  const mode = walletMode(request.query.mode ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
+  if (mode === 'sandbox') allowSandbox(request);
+  const id = uuid(request.params.id);
+  return response.json(await scope(actor,'player',async tx => {
+    const [row] = await tx.select().from(payments).where(and(eq(payments.id,id),eq(payments.userId,actor.id),eq(payments.mode,mode),eq(payments.kind,'deposit')));
+    if (!row) return fail(404,'Payment order not found.');
+    return paymentView(row);
+  }));
+});
+app.get('/api/payments/history', async (request,response) => {
+  const actor = user(request);
+  const mode = walletMode(request.query.mode ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
+  if (mode === 'sandbox') allowSandbox(request);
+  const rows = await scope(actor,'player',tx => tx.select().from(payments).where(and(eq(payments.userId,actor.id),eq(payments.mode,mode)))
+    .orderBy(desc(payments.createdAt),desc(payments.id)).limit(100));
+  response.json({mode,currency:mode === 'live' ? walletCurrency : sandboxGatewayCurrency,payments:rows.map(paymentView)});
+});
+app.post('/api/payments/refunds', async (request,response) => {
+  const actor = staff(request,'volta-finance');
+  const body = payload(request);
+  requireSandbox(walletMode(body.mode ?? 'live'));
+  allowSandbox(request);
+  response.json(await requestRefund(actor,'sandbox',uuid(body.orderId)));
+});
+app.get('/api/rewards', async (request,response) => response.json(await getRewards(user(request))));
+app.post('/api/rewards/redemptions', async (request,response) => response.json(await requestReward(user(request),payload(request))));
+app.post('/api/rewards/redemptions/:id/cancel', async (request,response) => response.json(await changeReward(user(request),uuid(request.params.id),'cancel')));
 app.post('/api/wallet/sandbox-grant', async (request, response) => {
   const actor = user(request);
   allowSandbox(request);
@@ -117,6 +169,33 @@ app.get('/api/admin/banking', async (request, response) => response.json(await l
 app.post('/api/admin/banking', async (request, response) => response.json(await changeBankAccount(staff(request, 'volta-admin'), true, bankMode(request), payload(request))));
 app.get('/api/banking', async (request, response) => response.json(await listBankAccounts(user(request), false, bankMode(request))));
 app.post('/api/banking', async (request, response) => response.json(await changeBankAccount(user(request), false, bankMode(request), payload(request))));
+
+app.get('/api/admin/pay', async (request,response) => {
+  const actor = staff(request,'volta-finance','volta-auditor');
+  const mode = walletMode(request.query.mode ?? 'live');
+  const search = request.query.id === undefined ? undefined : uuid(request.query.id);
+  const [accounts, records] = await Promise.all([listPayAccounts(actor),scope(actor,'staff',async tx => {
+    const [report, matches, security] = await Promise.all([
+      ledgerReport(tx,mode),
+      search ? tx.select().from(payments).where(and(eq(payments.mode,mode),sql`(${payments.id} = ${search} or ${payments.userId} = ${search})`))
+        .orderBy(desc(payments.createdAt)).limit(75) : [],
+      can(actor,'volta-auditor') ? tx.select().from(auditLog).where(and(eq(auditLog.mode,mode),sql`(${auditLog.action} like 'pay\\_%' or
+        ${auditLog.action} like 'payment\\_%' or ${auditLog.action} like 'reward\\_%' or ${auditLog.action} like 'bank\\_%')`))
+        .orderBy(desc(auditLog.createdAt)).limit(50) : [],
+    ]);
+    return {report,matches:matches.map(row => ({id:row.id,userId:row.userId,kind:row.kind,status:row.status,amount:row.amount,createdAt:row.createdAt})),
+      security:security.map(row => ({id:row.id,actor:row.actor,action:row.action,target:row.target,createdAt:row.createdAt}))};
+  })]);
+  response.json({accounts,...records,provider:{id:sandboxProvider,testConfigured:sandboxEnabled(request) && gatewayConfigured(),liveEnabled:false}});
+});
+app.get('/api/admin/rewards', async (request,response) => response.json(await rewardOperations(staff(request,'volta-admin'))));
+app.post('/api/admin/rewards', async (request,response) => response.json(await manageRewards(staff(request,'volta-admin'),payload(request))));
+app.post('/api/admin/rewards/redemptions/:id', async (request,response) => {
+  const actor = staff(request,'volta-admin');
+  const body = payload(request);
+  if (body.action === 'cancel') return fail(400,'Use reject for administrator review.');
+  response.json(await changeReward(actor,uuid(request.params.id),body.action,body.deliveryReference));
+});
 
 app.get('/api/admin', async (request, response) => {
   const actor = staff(request, 'volta-finance','volta-risk','volta-games','volta-auditor');
@@ -187,7 +266,7 @@ app.post('/api/admin/payments/:id/:action', async (request, response) => {
   const row = await scope(actor, 'staff', tx => lockPayment(tx, id, mode));
   if (row.userId === actor.id) return fail(403, 'You cannot process payments for your own account.');
   if (action === 'dispatch') return response.json(await dispatch(row));
-  if (action === 'reconcile') return response.json(await reconcile(row));
+  if (action === 'reconcile') return response.json(await reconcile(row,actor));
   return fail(404, 'Unknown payment operation.');
 });
 

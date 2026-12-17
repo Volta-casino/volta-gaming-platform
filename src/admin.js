@@ -2,9 +2,10 @@ import { getUser, login, logout } from '@netlify/identity';
 import { processAuthCallback } from './auth.js';
 import { api, brand, cents, date, errorText, escapeHtml as escape, human, icon, money as formatAmount, notice } from './shared.js';
 import { bankData, bankForm, bankPreview, bankRecords, bankVerificationNote, bankingUnavailable } from './banking.js';
+import { payScreen, rewardScreen } from './pay-admin.js';
 
 const root = document.querySelector('#admin-app');
-const tabs = [['overview','Overview'],['payments','Transactions & refunds'],['banking','My Bank Accounts'],['user-banking','User Bank Accounts'],['players','Players'],['rounds','Betting'],['payouts','Payouts'],['games','Game configuration'],['risk','Fraud alerts'],['audit','Audit logs']];
+const tabs = [['overview','Overview'],['pay','VOLTA Pay'],['payments','Transactions & refunds'],['rewards','Rewards'],['banking','My Bank Accounts'],['user-banking','User Bank Accounts'],['players','Players'],['rounds','Betting'],['payouts','Payouts'],['games','Game configuration'],['risk','Fraud alerts'],['audit','Audit logs']];
 let data;
 let status;
 let banking;
@@ -12,6 +13,9 @@ let bankEditor;
 let tab='overview';
 let mode='live';
 let generation=0;
+let payData=null;
+let rewardsData=null;
+let payQuery='';
 const has = (...roles) => data?.roles?.includes('volta-admin') || roles.some(role=>data?.roles?.includes(role));
 const shell = (contents, controls = '') => `<header class="ops-header"><a href="/" class="brand" aria-label="VOLTA lobby">${brand}</a><span class="ops-label">OPERATIONS</span><div>${controls}</div></header><main class="ops-main">${contents}</main>`;
 const heading = (name, description) => `<div class="eyebrow">VOLTA OPERATIONS</div><h1>${name}</h1><p class="dialog-intro">${description}</p>`;
@@ -28,6 +32,7 @@ function allowedTabs() {
     overview:true, payments:has('volta-finance','volta-auditor'), banking:has('volta-admin'), 'user-banking':has('volta-admin'), players:has('volta-risk','volta-auditor'),
     rounds:has('volta-games','volta-finance','volta-risk','volta-auditor'), payouts:has('volta-finance','volta-auditor'),
     games:has('volta-games','volta-auditor'), risk:has('volta-risk','volta-auditor'), audit:has('volta-auditor'),
+    pay:has('volta-finance','volta-auditor'), rewards:has('volta-admin'),
   };
   return tabs.filter(([key])=>flags[key]);
 }
@@ -46,6 +51,8 @@ function bankingScreen() {
 
 function screen() {
   switch(tab) {
+    case 'pay': return payScreen(payData,mode,payQuery);
+    case 'rewards': return rewardScreen(rewardsData,data.account);
     case 'banking': return bankingScreen();
     case 'user-banking': return bankingScreen();
     case 'payments': return `<h2>Payment requests</h2><p class="dialog-intro">Latest 75 requests. Approval does not send money; dispatch and verified settlement are separate actions.</p>${records(data.payments.map(row=>{
@@ -84,13 +91,20 @@ function render() {
 
 async function load() {
   const version=++generation;
+  const view=tab;
   const [records, availability] = await Promise.all([api(`/admin?mode=${mode}`),api('/status')]);
   if (version!==generation) return;
-  const bankStatus = records.roles.includes('volta-admin') ? await api('/admin/banking').catch(()=>null) : null;
+  const [bankStatus, pay, rewards] = await Promise.all([
+    records.roles.includes('volta-admin') ? api('/admin/banking').catch(()=>null) : null,
+    view==='pay' ? api(`/admin/pay?mode=${mode}${payQuery?`&id=${encodeURIComponent(payQuery)}`:''}`) : null,
+    view==='rewards' ? api('/admin/rewards') : null,
+  ]);
   if (version!==generation) return;
   data=records;
   status=availability;
   banking=bankStatus;
+  payData=pay;
+  rewardsData=rewards;
   render();
 }
 
@@ -102,14 +116,27 @@ function entry(text='') {
 
 root.addEventListener('submit', async event=>{
   const form=event.target;
-  if (form.id!=='ops-login'&&!form.dataset.game&&!form.dataset.bankForm) return;
+  if (form.id!=='ops-login'&&!form.dataset.game&&!form.dataset.bankForm&&!form.hasAttribute('data-pay-search')&&!form.dataset.rewardAdmin) return;
   event.preventDefault();
   const submitter=event.submitter;
   submitter.disabled=true;
   const values=new FormData(form);
   try {
     if (form.id==='ops-login') {await login(values.get('email'),values.get('password'));await load();}
-    else if (form.dataset.bankForm) {
+    else if (form.hasAttribute('data-pay-search')) {payQuery=String(values.get('id')).trim();await load();}
+    else if (form.dataset.rewardAdmin) {
+      const action=form.dataset.rewardAdmin;
+      const payload=Object.fromEntries(values);
+      if (action==='review') await api(`/admin/rewards/redemptions/${form.dataset.id}`,payload);
+      else {
+        if (action==='achievement') payload.points=Number(payload.points);
+        if (action==='catalogue') {payload.cost=Number(payload.points);delete payload.points;}
+        if (action==='availability') payload.enabled=payload.enabled==='true';
+        if (action==='inventory') payload.expiresAt=new Date(payload.expiresAt).toISOString();
+        await api('/admin/rewards',{...payload,action});
+      }
+      await load(); notice(document.querySelector('#ops-notice'),'Rewards record updated.','info');
+    } else if (form.dataset.bankForm) {
       const account = bankEditor?.account;
       await api('/admin/banking',{...Object.fromEntries(values),action:bankEditor?.remove?'remove':account?'edit':'add',id:account?.id,revision:account?.revision});
       form.reset(); bankEditor=null; await load(); notice(document.querySelector('#ops-notice'),'Bank account updated.','info');
@@ -122,11 +149,17 @@ root.addEventListener('click',async event=>{
   const target=event.target.closest('[data-act]');
   if (!target) return;
   const [action,id,operation]=target.dataset.act.split(':');
-  if (action==='tab') {tab=id;bankEditor=null;render();return;}
+  if (action==='tab') {
+    tab=id;bankEditor=null;payData=null;rewardsData=null;generation++;render();
+    if (['pay','rewards'].includes(id)) {
+      try {await load();} catch (error) {notice(document.querySelector('#ops-notice'),errorText(error));}
+    }
+    return;
+  }
   const previousMode=mode;
   target.disabled=true;
   try{
-    if(action==='logout'){generation++;await logout();data=null;banking=null;bankEditor=null;entry();return;}
+    if(action==='logout'){generation++;await logout();data=null;banking=null;bankEditor=null;payData=null;rewardsData=null;payQuery='';tab='overview';entry();return;}
     if(action==='bank'){
       const account=banking.accounts.find(item=>item.id===target.dataset.bankId);
       if (id==='verify'||id==='primary') {
