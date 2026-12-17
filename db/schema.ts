@@ -97,3 +97,45 @@ export const bankRateLimits = pgTable.withRLS('bank_rate_limits', {
   const own = sql`${table.actorId} = ${actor} and (${bankStaff} or ${bankPlayer})`;
   return [check('bank_rate_limits_attempts', sql`${table.attempts} between 1 and 12`), pgPolicy('bank_rate_limits_own', {using:own, withCheck:own})];
 });
+
+const rewardAdmin = sql`current_setting('volta.scope', true) = 'rewards-admin'`;
+const rewardPlayer = sql`current_setting('volta.scope', true) = 'rewards-player'`;
+const rewardMode = sql`mode::text = current_setting('volta.reward_mode', true) and ${actor} is not null`;
+const rewardReader = sql`${rewardMode} and (${rewardAdmin} or ${rewardPlayer})`;
+const rewardOperator = sql`${rewardMode} and ${rewardAdmin}`;
+const rewardOwner = sql`${rewardMode} and (${rewardAdmin} or (${rewardPlayer} and user_id = ${actor}))`;
+
+export const rewardItems = pgTable.withRLS('reward_items', {
+  id:uuid().defaultRandom().primaryKey(), mode:mode(), title:text().notNull(), supplier:text().notNull(), cost:integer().notNull(), createdAt:created(),
+}, table => [check('reward_cost_bounds',sql`${table.cost} between 1 and 1000000`),
+  pgPolicy('reward_items_read',{for:'select',using:rewardReader}), pgPolicy('reward_items_create',{for:'insert',withCheck:rewardOperator})]);
+
+export const rewardStock = pgTable.withRLS('reward_stock', {
+  id:uuid().defaultRandom().primaryKey(), mode:mode(), itemId:uuid('item_id').notNull().references(() => rewardItems.id),
+  supplierRef:text('supplier_ref').notNull(), expiresAt:timestamp('expires_at',{withTimezone:true}).notNull(),
+  reservedAt:timestamp('reserved_at',{withTimezone:true}), createdAt:created(),
+}, table => [uniqueIndex('reward_stock_reference').on(table.mode,table.supplierRef), index('reward_stock_item_expiry').on(table.mode,table.itemId,table.expiresAt),
+  pgPolicy('reward_stock_read',{for:'select',using:rewardReader}), pgPolicy('reward_stock_create',{for:'insert',withCheck:rewardOperator}),
+  pgPolicy('reward_stock_reserve',{for:'update',using:rewardReader,withCheck:rewardReader})]);
+
+export const redemptions = pgTable.withRLS('reward_redemptions', {
+  id:uuid().defaultRandom().primaryKey(), mode:mode(), userId:owner().references(() => players.userId),
+  itemId:uuid('item_id').notNull().references(() => rewardItems.id), stockId:uuid('stock_id').notNull().references(() => rewardStock.id),
+  requestKey:uuid('request_key').notNull(), cost:integer().notNull(), status:text().notNull().default('requested'), approvalBy:uuid('approval_by'),
+  fulfillmentRef:text('fulfillment_ref'), createdAt:created(), updatedAt:timestamp('updated_at',{withTimezone:true}).notNull().defaultNow(),
+}, table => [check('reward_redemption_cost',sql`${table.cost} between 1 and 1000000`),
+  check('reward_redemption_state',sql`${table.status} in ('requested','approved','fulfilled','cancelled','expired')`),
+  check('reward_redemption_proof',sql`(${table.status} not in ('approved','fulfilled') or ${table.approvalBy} is not null) and ((${table.status} = 'fulfilled') = (${table.fulfillmentRef} is not null))`),
+  uniqueIndex('reward_request_once').on(table.mode,table.userId,table.requestKey),
+  uniqueIndex('reward_stock_once').on(table.stockId).where(sql`${table.status} not in ('cancelled','expired')`),
+  uniqueIndex('reward_fulfillment_once').on(table.mode,table.fulfillmentRef),
+  index('reward_redemption_owner_time').on(table.mode,table.userId,table.createdAt),
+  pgPolicy('reward_redemptions_read',{for:'select',using:rewardOwner}), pgPolicy('reward_redemptions_create',{for:'insert',withCheck:rewardOwner}),
+  pgPolicy('reward_redemptions_change',{for:'update',using:rewardOwner,withCheck:rewardOwner})]);
+
+export const rewardPoints = pgTable.withRLS('reward_points', {
+  id:uuid().defaultRandom().primaryKey(), mode:mode(), userId:owner().references(() => players.userId),
+  reference:text().notNull(), delta:integer().notNull(), createdAt:created(),
+}, table => [check('reward_delta_bounds',sql`${table.delta} between -1000000 and 1000000 and ${table.delta} <> 0`),
+  uniqueIndex('reward_points_reference').on(table.mode,table.userId,table.reference),
+  pgPolicy('reward_points_read',{for:'select',using:rewardOwner}), pgPolicy('reward_points_post',{for:'insert',withCheck:rewardOwner})]);

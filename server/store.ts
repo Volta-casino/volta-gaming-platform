@@ -8,10 +8,10 @@ import type { Principal } from './security.ts';
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export type Payment = typeof payments.$inferSelect;
 
-export async function scope<T>(actor: Principal | null, access: 'player' | 'staff' | 'provider' | 'bank-admin' | 'bank-player', work: (tx: Tx) => Promise<T>, bankMode?: Mode): Promise<T> {
+export async function scope<T>(actor: Principal | null, access: 'player' | 'staff' | 'provider' | 'bank-admin' | 'bank-player' | 'rewards-admin' | 'rewards-player', work: (tx: Tx) => Promise<T>, mode?: Mode): Promise<T> {
   return db.transaction(async tx => {
     await tx.execute(sql`select set_config('volta.actor', ${actor?.id ?? ''}, true), set_config('volta.scope', ${access}, true)`);
-    if (bankMode) await tx.execute(sql`select set_config('volta.bank_mode', ${bankMode}, true)`);
+    if (mode) await tx.execute(sql`select set_config(${access.startsWith('rewards-') ? 'volta.reward_mode' : 'volta.bank_mode'}, ${mode}, true)`);
     return work(tx);
   });
 }
@@ -37,10 +37,15 @@ export async function wallet(tx: Tx, owner: string, mode: Mode) {
 }
 
 export async function post(tx: Tx, owner: string, mode: Mode, reference: string, kind: string, available: number, pending: number) {
+  if (![available,pending,available+pending].every(Number.isSafeInteger)) return fail(400, 'Ledger postings require exact integer amounts.');
   await tx.insert(wallets).values({userId: owner, mode}).onConflictDoNothing();
   const [entry] = await tx.insert(journal).values({userId: owner, mode, reference, kind, available, pending, house: -available-pending})
     .onConflictDoNothing().returning({id: journal.id});
-  if (!entry) return false;
+  if (!entry) {
+    const [existing] = await tx.select().from(journal).where(and(eq(journal.userId,owner),eq(journal.mode,mode),eq(journal.reference,reference)));
+    if (!existing || existing.kind !== kind || existing.available !== available || existing.pending !== pending) return fail(409, 'Ledger reference already has different details.');
+    return false;
+  }
   const [changed] = await tx.update(wallets).set({available: sql`${wallets.available} + ${available}`, pending: sql`${wallets.pending} + ${pending}`})
     .where(and(eq(wallets.userId, owner), eq(wallets.mode, mode), sql`${wallets.available} + ${available} >= 0`, sql`${wallets.pending} + ${pending} >= 0`))
     .returning({owner: wallets.userId});
