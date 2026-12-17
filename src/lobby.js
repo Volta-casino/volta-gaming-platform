@@ -3,7 +3,7 @@ import { processAuthCallback } from './auth.js';
 import { catalogue } from './catalogue.js';
 import { api, brand, cents, date, errorText, escapeHtml as escape, human, icon, image, money as formatAmount, notice } from './shared.js';
 import { bankData, bankForm, bankPreview, bankRecords, bankVerificationNote, bankingUnavailable } from './banking.js';
-import { centsPerUnit, paymentLimits } from './wallet-policy.js';
+import { centsPerUnit, paymentLimits, sandboxGatewayCurrency } from './wallet-policy.js';
 
 const app = document.querySelector('#app');
 const filters = [['All games','Grid2X2'],['Crash','Flame'],['Instant','Zap'],['Slots','Dices'],['Draw','Crosshair']];
@@ -143,10 +143,26 @@ async function showWallet(mode) {
       <div class="balance-grid"><div><span>Available balance</span><strong>${money(data.available)}</strong></div><div><span>Pending outflows</span><strong>${money(data.pending)}</strong></div></div>
       ${data.incoming?`<p class="dialog-intro">Deposits awaiting confirmation: ${money(data.incoming)} (not available to bet).</p>`:''}
       ${mode==='sandbox'?`<div class="wallet-actions"><button class="button primary" data-action="payment:deposit" ${limited?'disabled':''}>${icon('ArrowDownLeft')} Test deposit</button><button class="button secondary" data-action="payment:withdrawal" ${limited?'disabled':''}>${icon('ArrowUpRight')} Test withdrawal</button>${!session.suspended?'<button class="text-button" data-action="grant">Claim 1,000 test units</button>':''}</div>`:`<button class="button secondary" data-action="banking">${icon('ShieldCheck')} Manage bank accounts</button>`}
+      <div class="wallet-actions"><button class="button secondary" data-action="rewards">${icon('Sparkles')} Promotional rewards</button>
+      ${data.account?.status==='not_opened'?'<button class="button secondary" data-action="open-pay">Register INR account</button>':data.account?`<span class="state-tag">INR account ${escape(data.account.status)}</span>`:''}</div>
       ${limited&&mode==='sandbox'?`<p class="notice info">${session.suspended?'This account is restricted.':'Test deposits and withdrawals require an approved sandbox gateway.'}</p>`:''}${message}
       <h3>Payment requests</h3>${data.payments.length?`<div class="record-list">${data.payments.map(row=>`<div class="record"><div><strong>${escape(human(row.kind))} · ${money(row.amount)}</strong><small>${escape(row.id)} · ${date(row.createdAt)}</small></div><div><span class="state-tag">${escape(row.status)}</span>${row.checkout?` <a class="text-button" href="${escape(row.checkout)}" rel="noreferrer">Checkout</a>`:''}</div></div>`).join('')}</div>`:'<div class="empty">No payment requests yet.</div>'}
       <h3>Transaction history</h3>${data.entries.length?`<div class="record-list">${data.entries.map(row=>`<div class="record"><div><strong>${escape(human(row.kind))}</strong><small>${escape(row.id)} · ${date(row.createdAt)}</small></div><div><strong>${row.available>0?'+':''}${money(row.available)}</strong>${row.pending ? `<small>${row.pending>0?'+':''}${money(row.pending)} pending</small>`:''}</div></div>`).join('')}</div>`:'<div class="empty">No ledger movements in this wallet.</div>'}`;
   } catch (error) { if (version===viewVersion) dialogBody.innerHTML = `${title('ACCOUNT','My wallet')}<p class="notice error">${escape(errorText(error))}</p>`; }
+}
+
+async function showRewards() {
+  if (!session) return showAuth('login','rewards');
+  const heading = title('VOLTA PAY','Promotional rewards','Points are not money and cannot be transferred or converted. A request is not a delivered gift card.');
+  const version = show(`${heading}<div class="empty">Loading rewards…</div>`);
+  try {
+    const rewards = await api('/rewards');
+    if (version!==viewVersion || !panel.open) return;
+    dialogBody.innerHTML = `${heading}<div class="detail-box">${detail('Available points',Number(rewards.availablePoints).toLocaleString('en-IN'))}</div>${message}
+      <h3>Gift-card catalogue</h3>${rewards.catalogue.length?`<div class="record-list">${rewards.catalogue.map(item=>`<div class="record"><div><strong>${escape(item.title)}</strong><small>${item.cost} points</small></div><button class="button secondary small" data-action="reward-request:${escape(item.id)}" data-request-key="${crypto.randomUUID()}" ${session.suspended||item.cost>rewards.availablePoints?'disabled':''}>Request redemption</button></div>`).join('')}</div>`:'<div class="empty">No promotional gift cards are listed.</div>'}
+      <h3>Redemption history</h3>${rewards.requests.length?`<div class="record-list">${rewards.requests.map(row=>`<div class="record"><div><strong>${escape(row.title)}</strong><small>${escape(human(row.status))} · ${row.cost} points · ${date(row.createdAt)}</small>${row.status==='requested'?`<small>Approval deadline: ${date(row.expiresAt)}</small>`:''}</div>${row.status==='requested'?`<button class="text-button" data-action="reward-cancel:${escape(row.id)}">Cancel request</button>`:''}</div>`).join('')}</div>`:'<div class="empty">No redemption requests yet.</div>'}
+      <h3>Points activity</h3>${rewards.activity.length?`<div class="record-list">${rewards.activity.map(entry=>`<div class="record"><div><strong>${escape(human(entry.kind))}</strong><small>${date(entry.createdAt)}</small></div><strong>${entry.delta>0?'+':''}${entry.delta}</strong></div>`).join('')}</div>`:'<div class="empty">No points activity yet.</div>'}<button class="text-button" data-action="wallet">Back to wallet</button>`;
+  } catch (error) { if (version===viewVersion) dialogBody.innerHTML=`${heading}<p class="notice error">${escape(errorText(error))}</p><button class="text-button" data-action="wallet">Back to wallet</button>`; }
 }
 
 function renderBanking() {
@@ -253,6 +269,22 @@ async function action(value, button) {
   if (name==='status') return showStatus();
   if (name==='fairness') return showFairness();
   if (name==='wallet') return showWallet(option);
+  if (name==='rewards') return showRewards();
+  if (['open-pay','reward-request','reward-cancel'].includes(name)) {
+    const version = viewVersion;
+    button.disabled=true;
+    try {
+      if (name==='open-pay') await api('/wallet/account',{});
+      if (name==='reward-request') await api('/rewards/redemptions',{itemId:option,requestKey:button.dataset.requestKey});
+      if (name==='reward-cancel') await api(`/rewards/redemptions/${option}/cancel`,{});
+      if (version!==viewVersion || !panel.open) return;
+      if (name==='open-pay') await showWallet('live'); else await showRewards();
+      if (version+1===viewVersion) notice(dialogBody.querySelector('[data-notice]'),name==='open-pay'?'INR account registered. Money movement remains disabled.':
+        name==='reward-request'?'Request recorded for review. No gift card has been delivered.':'Request cancelled and points released.','info');
+    } catch (error) { if (version===viewVersion) notice(dialogBody.querySelector('[data-notice]'),errorText(error)); }
+    finally {button.disabled=false;}
+    return;
+  }
   if (name==='banking') return showBanking();
   if (name==='bank' && bankingView) {
     const account = bankingView.data.accounts.find(item=>item.id===button.dataset.bankId);
@@ -355,7 +387,8 @@ app.addEventListener('submit', async event => {
       if (kind==='deposit' && amount>max) throw new Error(`The maximum deposit is ${money(max)}.`);
       const signature = JSON.stringify([kind,amount,values.destination]);
       if (paymentAttempt?.signature!==signature) paymentAttempt={signature,key:crypto.randomUUID()};
-      const response = await api(`/payments/${kind}`,{mode:'sandbox',amount,destination:values.destination,requestKey:paymentAttempt.key});
+      const response = kind==='deposit' ? await api('/payments/orders',{mode:'sandbox',currency:sandboxGatewayCurrency,amountMinor:amount,requestKey:paymentAttempt.key}) :
+        await api('/payments/withdrawal',{mode:'sandbox',amount,destination:values.destination,requestKey:paymentAttempt.key});
       paymentAttempt=null;
       if (version!==viewVersion) return;
       await showWallet();

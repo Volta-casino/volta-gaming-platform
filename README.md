@@ -29,6 +29,26 @@ Saving creates an unverified account. Requesting verification records a request 
 
 Full details are sealed with AES-256-GCM before storage; API responses carry only bank labels, masks, and status. `VOLTA_BANK_ENCRYPTION_KEY` must be a Functions secret containing 32 random bytes as 64 hex characters. Use independent keys for production and deploy previews, keep an operator-controlled backup, and do not replace a deployed key without a tested re-encryption plan. Add the account through the form, not in any environment variable. `VOLTA_SETTLEMENT_BANK_ACCOUNT` is no longer read and is not imported automatically.
 
+## VOLTA Pay
+
+VOLTA Pay extends the existing Identity account, wallet journal, sandbox gateway and operations console. Netlify Database is the system of record; there is no Supabase dependency. The migration is additive. INR registration records the account and a locked or restricted status, not a deposit, custody arrangement, or live balance. The existing USD sandbox journal continues to represent test units only. There is no currency conversion or balance migration.
+
+| Route | Access and behavior |
+| --- | --- |
+| `POST /api/wallet/account`; `GET /api/wallet`; `GET /api/wallet/transactions` | Confirmed user; idempotent INR registration and own-account reads. Select `mode=live` or, in an isolated context, `mode=sandbox`. |
+| `POST /api/payments/orders` | Sandbox checkout only. Send `mode: sandbox`, `currency: USD`, integer `amountMinor` and a UUID `requestKey`. INR orders are refused. |
+| `GET /api/payments/orders/:id`; `GET /api/payments/history` | Confirmed user; own order or payment history for the selected mode. |
+| `POST /api/payments/webhooks/sandbox` | Signed sandbox provider only. The legacy `/api/payments/webhook` remains available. Delivery is not settlement; VOLTA verifies provider records separately. |
+| `POST /api/payments/refunds` | Finance staff; send `mode: sandbox` and `orderId`. Full refund of a verified deposit only. The existing approve, dispatch and reconcile actions remain separate. |
+| `GET /api/rewards`; `POST /api/rewards/redemptions`; `POST /api/rewards/redemptions/:id/cancel` | Confirmed user; own rewards and reservations. Request with `itemId` and a UUID `requestKey`. Only unapproved requests can be cancelled. |
+| `GET /api/admin/pay`; `/api/admin/rewards` | Staff controls. Payment search accepts a payment or player UUID in `id`; reward catalogue, inventory and reviews require `volta-admin`. |
+
+The operations console keeps monetary reconciliation separate from promotional rewards. Rewards start with no catalogue, supplier inventory, or awarded points. An administrator records a non-game achievement grant with an idempotent reference and lists only gift cards sourced from approved suppliers. A request reserves points; rejection, cancellation, or administrator expiry releases them. Requests have a seven-day approval deadline. Approval reserves one unexpired stock unit; it does not deliver a gift card. The console accepts only non-secret supplier inventory and delivery references. Redeem codes stay in the supplier system; staff deliver via the supplier and record the external confirmation. Automated expiry, code delivery and supplier verification are not integrated. Never award these rewards based on paid play or require a purchase to earn points.
+
+`server/payment-provider.ts` describes the future INR adapter boundary for UPI, bank collection, payout, refund, signed delivery, status verification and settlement files. No authorized INR partner is connected. Keep live money disabled until qualified counsel confirms which target jurisdictions and product models are permitted, the required authorizations and consumer/AML controls are documented, and the partner and hosting operator approve the intended use in writing. Separately verify any gift-card supplier and promotional program before listing inventory.
+
+The default `npm test` suite does not touch the database. To include `tests/pay.test.mjs` integration coverage, migrate a disposable local PostgreSQL instance on `127.0.0.1` and connect as the non-superuser, non-`BYPASSRLS` `volta_pay_test` role with ordinary CRUD grants. Run `VOLTA_PAY_DB_TEST=1 NETLIFY_DB_DRIVER=server npm test` with `NETLIFY_DB_URL` pointing to that local database. The suite uses a mocked provider and never applies changes to a linked Netlify database. Test with real confirmed Identity sessions and an approved isolated gateway before operational use.
+
 ## Sandbox gateway contract
 
 The server reads `VOLTA_SANDBOX_GATEWAY_ORIGIN`, `VOLTA_SANDBOX_GATEWAY_TOKEN`, `VOLTA_SANDBOX_WEBHOOK_SECRET`, and optionally `VOLTA_SANDBOX_CHECKOUT_ORIGIN`. Origins must be HTTPS origins, not URLs with paths. This test-only adapter does not claim compatibility with any named processor. Do not supply live credentials. The adapter never uses saved bank records; test withdrawals use the gateway’s opaque destination reference. For compatibility with the existing test contract, the gateway still expects USD test amounts. The test deposit minimum and maximum remain 1,000 test units per request.

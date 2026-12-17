@@ -1,8 +1,9 @@
-import { and, eq } from 'drizzle-orm';
+import { and, count, eq, gte } from 'drizzle-orm';
 import { payments, webhookEvents } from '../db/schema.ts';
 import { centsPerUnit, paymentLimits, sandboxGatewayCurrency } from '../src/wallet-policy.js';
 import { amountCents, fail, payoutPosting, requireSandbox, uuid, type Mode } from './engine.ts';
 import { independentReviewer, verifySignature, type Principal } from './security.ts';
+import type { ProviderState } from './payment-provider.ts';
 import { active, audit, paymentView, post, scope, type Payment, type Tx } from './store.ts';
 
 const opaque = (input: unknown): input is string => typeof input === 'string' && /^[\w.:~-]{1,180}$/.test(input);
@@ -47,6 +48,9 @@ export async function requestPayment(actor: Principal, mode: Mode, kind: 'deposi
       if (existing.amount !== amount || existing.destination !== destination) fail(409, 'The request key was already used with different payment details.');
       return existing;
     }
+    const [recent] = await tx.select({total:count()}).from(payments).where(and(eq(payments.userId,actor.id),eq(payments.mode,mode),
+      eq(payments.kind,kind),gte(payments.createdAt,new Date(Date.now()-60*60*1000))));
+    if (recent.total >= 12) fail(429, 'Hourly sandbox payment request limit reached.');
     if (amount < limits.min) fail(400, `The minimum test deposit is ${(limits.min / centsPerUnit).toLocaleString('en-IN')} test units.`);
     const [created] = await tx.insert(payments).values({userId: actor.id, mode, kind, amount, currency:sandboxGatewayCurrency, requestKey, destination: typeof destination === 'string' ? destination : null, requestedBy: actor.id}).returning();
     if (kind === 'withdrawal') await post(tx, actor.id, mode, `${created.id}:hold`, 'withdrawal_hold', -amount, amount);
@@ -88,7 +92,7 @@ export async function reviewPayment(actor: Principal, mode: Mode, id: string, de
   });
 }
 
-type RemotePayment = {id: string; reference: string; environment: 'sandbox'; kind: string; amount: number; currency: string; status: 'pending'|'succeeded'|'failed'; checkout?: string};
+type RemotePayment = {id: string; reference: string; environment: 'sandbox'; kind: string; amount: number; currency: string; status: ProviderState; checkout?: string};
 
 export function parseRemote(input: unknown, row: Payment, checkoutOrigin: string | null): RemotePayment {
   const remote = input as RemotePayment;
@@ -160,8 +164,15 @@ export async function dispatch(row: Payment) {
   return applyRemote(row, {...verified, checkout: verified.checkout ?? submitted.checkout});
 }
 
-export async function reconcile(row: Payment) {
-  return applyRemote(row, await callGateway(row));
+export async function reconcile(row: Payment, actor?: Principal) {
+  try {
+    const verified = await applyRemote(row, await callGateway(row));
+    if (actor) await scope(actor,'staff',tx => audit(tx,actor,row.mode,'payment_reconciled',row.id,{status:verified.status}));
+    return verified;
+  } catch (error) {
+    if (actor) await scope(actor,'staff',tx => audit(tx,actor,row.mode,'payment_reconciliation_failed',row.id,{}));
+    throw error;
+  }
 }
 
 export async function handleWebhook(raw: Buffer, timestamp: unknown, signature: unknown) {
@@ -171,7 +182,15 @@ export async function handleWebhook(raw: Buffer, timestamp: unknown, signature: 
   try { event = JSON.parse(raw.toString('utf8')); } catch { return fail(400, 'Invalid webhook payload.'); }
   if (!event || event.environment !== 'sandbox' || !opaque(event.eventId)) return fail(400, 'Invalid sandbox event.');
   const reference = uuid(event.reference);
-  const row = await scope(null, 'provider', tx => lockPayment(tx, reference, 'sandbox'));
+  const row = await scope(null, 'provider', async tx => {
+    const [prior] = await tx.select().from(webhookEvents).where(and(eq(webhookEvents.mode,'sandbox'),eq(webhookEvents.eventId,event.eventId as string)));
+    if (prior) {
+      if (prior.paymentId !== reference) fail(409, 'Gateway event ID was reused for another transaction.');
+      return null;
+    }
+    return lockPayment(tx, reference, 'sandbox');
+  });
+  if (!row) return {received:true};
   await applyRemote(row, await callGateway(row), event.eventId);
   return {received: true};
 }

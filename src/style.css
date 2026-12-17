@@ -147,6 +147,11 @@ dialog::backdrop{background:#0a0812ba;backdrop-filter:blur(4px)}
 .record>div:first-child strong{text-transform:capitalize}
 .record>div:last-child{text-align:right}
 .record small{display:block;margin-top:3px;color:#a89ab4;font-size:10px;overflow-wrap:anywhere}
+.pay-admin-forms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:10px}
+.pay-admin-forms details{align-self:start;padding:12px;border:1px solid var(--edge);border-radius:8px}
+.pay-admin-forms summary{cursor:pointer;font-weight:600}
+.pay-admin-forms form,.ops-panel [data-reward-admin="review"]{margin-top:8px}
+.ops-panel [data-pay-search],.ops-panel [data-reward-admin="review"]{max-width:420px}
 .state-tag{border-radius:5px;padding:4px 6px;background:#322438;color:#f3bcf4;text-transform:capitalize;font-size:11px;white-space:nowrap}
 .detail-row{border-bottom:1px solid #332b3b;padding:7px 0;background:none}
 .detail-row:last-child{border-bottom:0}
