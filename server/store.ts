@@ -1,15 +1,15 @@
 import { and, count, desc, eq, gte, isNull, sql } from 'drizzle-orm';
-import { db } from '../db/index.ts';
+import { getDb } from '../db/index.ts';
 import { auditLog, gameConfig, journal, payments, players, rounds, wallets } from '../db/schema.ts';
 import { catalogue } from '../src/catalogue.js';
 import { amountCents, commitment, fail, generateSeed, requireSandbox, resolveRound, uuid, type Mode } from './engine.ts';
 import type { Principal } from './security.ts';
 
-export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type Tx = Parameters<Parameters<ReturnType<typeof getDb>['transaction']>[0]>[0];
 export type Payment = typeof payments.$inferSelect;
 
 export async function scope<T>(actor: Principal | null, access: 'player' | 'staff' | 'provider' | 'bank-admin' | 'bank-player', work: (tx: Tx) => Promise<T>, bankMode?: Mode): Promise<T> {
-  return db.transaction(async tx => {
+  return getDb().transaction(async tx => {
     await tx.execute(sql`select set_config('volta.actor', ${actor?.id ?? ''}, true), set_config('volta.scope', ${access}, true)`);
     if (bankMode) await tx.execute(sql`select set_config('volta.bank_mode', ${bankMode}, true)`);
     return work(tx);

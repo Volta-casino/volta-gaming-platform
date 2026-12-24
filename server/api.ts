@@ -8,6 +8,7 @@ import { amountCents, commitment, DomainError, fail, requireSandbox, resolveRoun
 import { can, type Principal } from './security.ts';
 import { createCommitment, active, audit, ledgerReport, paymentView, post, profile, readWallet, roundHistory, roundView, scope, settleRound } from './store.ts';
 import { dispatch, gatewayConfigured, handleWebhook, lockPayment, reconcile, requestPayment, requestRefund, reviewPayment } from './payments.ts';
+import { createUpiOrder, handleUpiWebhook, processUpiRefund, readFinance, readUpiConfig, readUpiOrder, readUpiReceipt, readUpiReconciliation, readUpiWallet, reconcileUpiPayments, requestUpiRefund, reviewUpiRefund, updateFinanceSettings, verifyUpiOrder } from './upi-payments.ts';
 
 export const app = express();
 app.disable('x-powered-by');
@@ -33,6 +34,11 @@ function staff(request: Request, ...roles: string[]) {
   if (!can(actor, ...roles)) fail(403, 'This action requires a VOLTA staff role.');
   return actor;
 }
+function upiMode(request: Request, value: unknown) {
+  const mode = walletMode(value ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
+  if (mode === 'sandbox') allowSandbox(request);
+  return mode;
+}
 function payload(request: Request): Record<string, unknown> {
   if (!request.body || typeof request.body !== 'object' || Array.isArray(request.body)) fail(400, 'A JSON object is required.');
   return request.body;
@@ -41,6 +47,9 @@ function payload(request: Request): Record<string, unknown> {
 app.post('/api/payments/webhook', express.raw({type:'application/json', limit:'24kb', inflate:false}), async (request, response) => {
   allowSandbox(request);
   response.json(await handleWebhook(request.body, request.get('x-volta-timestamp'), request.get('x-volta-signature')));
+});
+app.post('/api/payments/provider/webhook', express.raw({type:'application/json', limit:'24kb', inflate:false}), async (request, response) => {
+  response.json(await handleUpiWebhook(request.body, request.get('x-webhook-signature'), request.get('x-webhook-timestamp')));
 });
 app.use(express.json({limit:'24kb', inflate:false}));
 
@@ -189,6 +198,69 @@ app.post('/api/admin/payments/:id/:action', async (request, response) => {
   if (action === 'dispatch') return response.json(await dispatch(row));
   if (action === 'reconcile') return response.json(await reconcile(row));
   return fail(404, 'Unknown payment operation.');
+});
+
+app.get('/api/payments/upi/config', async (request, response) => {
+  const actor = user(request);
+  response.json(await readUpiConfig(actor, upiMode(request, request.query.mode)));
+});
+app.get('/api/payments/upi/wallet', async (request, response) => {
+  const actor = user(request);
+  response.json(await readUpiWallet(actor, upiMode(request, request.query.mode)));
+});
+app.post('/api/payments/upi/orders', async (request, response) => {
+  const actor = user(request);
+  const body = payload(request);
+  const mode = upiMode(request, body.mode ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
+  if (mode === 'live' && sandboxEnabled(request)) return fail(403, 'Live payments are unavailable in the sandbox preview.');
+  response.json(await createUpiOrder(actor, {...body, mode}));
+});
+app.get('/api/payments/upi/orders/:id', async (request, response) => {
+  const actor = user(request);
+  response.json(await readUpiOrder(actor, uuid(request.params.id)));
+});
+app.post('/api/payments/upi/orders/:id/verify', async (request, response) => {
+  const actor = user(request);
+  response.json(await verifyUpiOrder(actor, uuid(request.params.id)));
+});
+app.post('/api/payments/upi/orders/:id/refund-requests', async (request, response) => {
+  const actor = user(request);
+  response.json(await requestUpiRefund(actor, uuid(request.params.id), payload(request)));
+});
+app.get('/api/payments/upi/receipts/:orderId', async (request, response) => {
+  const actor = user(request);
+  response.json(await readUpiReceipt(actor, uuid(request.params.orderId)));
+});
+
+app.get('/api/admin/finance', async (request, response) => {
+  const actor = staff(request, 'volta-finance', 'volta-auditor', 'volta-admin');
+  const mode = upiMode(request, request.query.mode);
+  response.json(await readFinance(actor, mode));
+});
+app.get('/api/admin/finance/reconciliation', async (request, response) => {
+  const actor = staff(request, 'volta-finance', 'volta-auditor', 'volta-admin');
+  const mode = upiMode(request, request.query.mode);
+  const date = typeof request.query.date === 'string' ? request.query.date : undefined;
+  response.json(await readUpiReconciliation(actor, mode, date));
+});
+app.post('/api/admin/finance/settings', async (request, response) => {
+  const actor = staff(request, 'volta-admin');
+  response.json(await updateFinanceSettings(actor, payload(request)));
+});
+app.post('/api/admin/finance/refunds/:id/review', async (request, response) => {
+  const actor = staff(request, 'volta-finance');
+  const body = payload(request);
+  response.json(await reviewUpiRefund(actor, uuid(request.params.id), String(body.decision ?? ''), typeof body.note === 'string' ? body.note : undefined));
+});
+app.post('/api/admin/finance/refunds/:id/process', async (request, response) => {
+  const actor = staff(request, 'volta-finance');
+  response.json(await processUpiRefund(actor, uuid(request.params.id)));
+});
+app.post('/api/admin/finance/reconcile', async (request, response) => {
+  const actor = staff(request, 'volta-finance', 'volta-auditor', 'volta-admin');
+  const body = payload(request);
+  const mode = upiMode(request, body.mode ?? (sandboxEnabled(request) ? 'sandbox' : 'live'));
+  response.json(await reconcileUpiPayments(actor, mode));
 });
 
 app.use((_request, response) => response.status(404).json({error:'Endpoint not found.'}));

@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOLTA Phase 2 Readiness Audit</title>
+<style>
+  :root {
+    --ink: #0f172a;
+    --muted: #5b6577;
+    --line: #d9dee7;
+    --surface: #f6f8fb;
+    --accent: #0b5bd3;
+    --good: #146c43;
+    --warn: #9a5b00;
+    --bad: #a61b1b;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    color: var(--ink);
+    background: #ffffff;
+    font-family: Inter, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+    -webkit-font-smoothing: antialiased;
+  }
+  main { max-width: 900px; margin: 0 auto; padding: 28px 32px 48px; }
+  header.cover {
+    border-bottom: 3px solid var(--ink);
+    padding-bottom: 18px;
+    margin-bottom: 24px;
+  }
+  .kicker {
+    font-size: 8.5pt;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    font-weight: 700;
+    color: var(--accent);
+    margin-bottom: 8px;
+  }
+  h1 { font-size: 24pt; line-height: 1.12; margin: 0 0 8px; letter-spacing: -0.02em; }
+  .subtitle { font-size: 12pt; color: var(--muted); margin: 0 0 14px; }
+  .meta {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px 22px;
+    font-size: 9pt;
+    color: var(--muted);
+    margin-top: 12px;
+  }
+  .meta strong { color: var(--ink); font-weight: 600; }
+  h2 {
+    font-size: 14pt;
+    margin: 28px 0 10px;
+    padding-bottom: 5px;
+    border-bottom: 1px solid var(--line);
+    letter-spacing: -0.01em;
+  }
+  h3 { font-size: 11pt; margin: 18px 0 6px; }
+  p { margin: 0 0 9px; }
+  ul, ol { margin: 0 0 10px; padding-left: 20px; }
+  li { margin: 3px 0; }
+  code {
+    display: inline-block;
+    max-width: 100%;
+    vertical-align: baseline;
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 0.9em;
+    line-height: 1.25;
+    background: #eef2f7;
+    padding: 0 4px;
+    border-radius: 3px;
+    overflow-wrap: anywhere;
+  }
+  pre {
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+    font-size: 8.8pt;
+    line-height: 1.42;
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 3px solid var(--accent);
+    padding: 10px 12px;
+    margin: 8px 0 12px;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .summary {
+    background: var(--surface);
+    border: 1px solid var(--line);
+    border-left: 4px solid var(--accent);
+    padding: 12px 14px;
+    margin: 0 0 18px;
+  }
+  .summary p:last-child { margin-bottom: 0; }
+  .badge {
+    display: inline-block;
+    font-size: 7.8pt;
+    line-height: 1.2;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    padding: 3px 7px;
+    border-radius: 999px;
+    white-space: nowrap;
+  }
+  .badge.fixed { background: #e7f4ec; color: var(--good); }
+  .badge.open { background: #fff3df; color: var(--warn); }
+  .badge.high { background: #fde8e8; color: var(--bad); }
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8px 0 14px;
+    font-size: 9.4pt;
+  }
+  th, td {
+    border: 1px solid var(--line);
+    padding: 7px 8px;
+    text-align: left;
+    vertical-align: top;
+    overflow-wrap: anywhere;
+  }
+  th { background: #eef2f7; font-weight: 700; }
+  tr { page-break-inside: avoid; }
+  .small { font-size: 9pt; color: var(--muted); }
+  .good { color: var(--good); font-weight: 700; }
+  .warn { color: var(--warn); font-weight: 700; }
+  .bad { color: var(--bad); font-weight: 700; }
+  .assumption {
+    border: 1px solid var(--line);
+    background: var(--surface);
+    padding: 10px 12px;
+    margin-top: 10px;
+    font-size: 9.3pt;
+  }
+  .page-break { page-break-before: always; }
+  footer {
+    margin-top: 28px;
+    padding-top: 10px;
+    border-top: 1px solid var(--line);
+    font-size: 8.4pt;
+    color: var(--muted);
+  }
+  @media (max-width: 640px) {
+    main { padding: 20px 16px 36px; }
+    .meta { grid-template-columns: 1fr; gap: 4px; }
+    h1 { font-size: 20pt; }
+    h2 { font-size: 13pt; }
+    table { font-size: 9pt; }
+    th, td { padding: 6px; }
+  }
+  @page { size: A4; margin: 16mm 14mm; }
+  @media print {
+    body { font-size: 9.8pt; }
+    main { max-width: none; padding: 0; }
+    h2 { break-after: avoid; }
+    h3 { break-after: avoid; }
+    .summary, pre, table, .assumption { break-inside: avoid; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<main>
+  <header class="cover">
+    <div class="kicker">VOLTA &middot; Pre-Phase 2 Readiness Audit</div>
+    <h1>Payment implementation audit and live-activation readiness report</h1>
+    <p class="subtitle">Read-only review of the existing working tree, payment security controls, database migration and test coverage before Phase 2.</p>
+    <div class="meta">
+      <div><strong>Repository:</strong> Volta-casino/volta-gaming-platform</div>
+      <div><strong>Branch:</strong> feat/real-money-upi-payments</div>
+      <div><strong>HEAD:</strong> 7664d3ce6c6f10800f51ab604b3ef4c0ff2a39ce</div>
+      <div><strong>Audit date:</strong> 24 December 2026</div>
+      <div><strong>Status:</strong> Audited; Phase 2 blocked on credentials and deployment</div>
+      <div><strong>Live processing:</strong> Disabled / not activated</div>
+    </div>
+  </header>
+
+  <div class="summary">
+    <p><strong>Result.</strong> The working tree was preserved without reset, discard, commit, push or deploy. Two implementation defects were corrected during the audit: the weakened reconciliation currency assertion and the test-specific 503 provider-error branch. All 34 tests pass against local PostgreSQL and the production build succeeds.</p>
+    <p><strong>Payment safety.</strong> No path was found that credits a payment from a browser redirect or an unverified notification. Webhooks are signature- and timestamp-verified, replayed events are deduplicated transactionally, and ledger postings require a server-side provider verification.</p>
+    <p><strong>Phase 2 readiness.</strong> Not ready to activate live payments. Cashfree credentials and activation variables are absent from both Netlify and the workspace, the Phase 1 work is uncommitted, and provider authorization plus sandbox acceptance remain outstanding.</p>
+  </div>
+
+  <h2>1. Scope and repository state</h2>
+  <p>The audit covered the existing working tree on branch <code>feat/real-money-upi-payments</code> at commit <code>7664d3ce6c6f10800f51ab604b3ef4c0ff2a39ce</code>, including all 15 modified tracked files and every untracked payment file.</p>
+  <h3>Modified tracked files (15)</h3>
+  <p class="small"><code>README.md</code>, <code>db/index.ts</code>, <code>db/schema.ts</code>, <code>netlify/functions/api.mts</code>, <code>package.json</code>, <code>server/api.ts</code>, <code>server/store.ts</code>, <code>src/admin.js</code>, <code>src/auth.js</code>, <code>src/lobby.js</code>, <code>src/shared.js</code>, <code>src/style.css</code>, <code>src/wallet-policy.js</code>, <code>tests/volta.test.mjs</code>, <code>vite.config.js</code>.</p>
+  <h3>Untracked payment files</h3>
+  <p class="small"><code>server/cashfree.ts</code>, <code>server/upi-payments.ts</code>, <code>netlify/database/migrations/20261224194152_add_upi_payments/migration.sql</code>, <code>netlify/database/migrations/20261224194152_add_upi_payments/snapshot.json</code>.</p>
+  <p>Other untracked items are <code>PLAN.md</code>, <code>dist/</code> and <code>node_modules/</code>. The production build regenerated the untracked <code>dist/</code> output. No prior work was discarded or overwritten.</p>
+
+  <h2>2. Test assertion and reconciliation contract</h2>
+  <p>The uncommitted test block at <code>tests/volta.test.mjs:632</code> had weakened the currency check with a nullish fallback:</p>
+  <pre>assert.equal(summary.currency ?? 'INR', 'INR');</pre>
+  <p>That fallback accepted a missing <code>currency</code> field. The assertion was restored to the strict form:</p>
+  <pre>assert.equal(summary.currency, 'INR');</pre>
+  <p>The strict assertion initially failed because <code>daySummary()</code> in <code>server/upi-payments.ts:558</code> returned no currency property. The documented API contract is INR throughout, and <code>readFinance()</code> already returns <code>currency: 'INR'</code>. The summary now includes <code>currency: 'INR'</code> at <code>server/upi-payments.ts:568</code>, and the restored strict assertion passes.</p>
+
+  <h2>3. Database migration review</h2>
+  <p><code>netlify/database/migrations/20261224194152_add_upi_payments/migration.sql</code> is additive. It creates three enums, seven payment tables, indexes, RLS policies and database triggers. No top-level <code>DROP</code>, <code>TRUNCATE</code> or <code>DELETE</code> statements exist. The only references to those keywords are inside append-only trigger definitions.</p>
+  <table>
+    <thead>
+      <tr><th>Control</th><th>Evidence</th><th>Assessment</th></tr>
+    </thead>
+    <tbody>
+      <tr><td>Balanced ledger entries</td><td><code>migration.sql:15</code> enforces <code>available + clearing = 0 and available &lt;&gt; 0</code>.</td><td class="good">Verified</td></tr>
+      <tr><td>Append-only history</td><td>Triggers on <code>payment_ledger</code> and <code>payment_receipts</code> reject update, delete and truncate (<code>migration.sql:191-193</code>).</td><td class="good">Verified</td></tr>
+      <tr><td>Live-mode database guard</td><td>Live rows require <code>volta.live_processing = 'approved'</code> (<code>migration.sql:195-213</code>).</td><td class="good">Verified</td></tr>
+      <tr><td>Identity and settlement immutability</td><td>Order and refund identity fields are immutable; settled payments cannot revert (<code>migration.sql:215-243</code>).</td><td class="good">Verified</td></tr>
+      <tr><td>Idempotency indexes</td><td>Unique indexes cover request keys, provider order/payment IDs, refund request keys, payouts, receipts, ledger references and webhook event keys (<code>migration.sql:138-157</code>).</td><td class="good">Verified</td></tr>
+      <tr><td>Row-level security</td><td>RLS is enabled and forced on the payment tables; financial settings default to processing disabled.</td><td class="good">Verified locally</td></tr>
+      <tr><td>Local database state</td><td>PostgreSQL <code>volta_test</code> contains 7 expected payment tables and 11 payment triggers; lifecycle tests pass.</td><td class="good">Verified</td></tr>
+    </tbody>
+  </table>
+  <p>Safe to apply as an additive migration, subject to the normal approved deployment and migration run. The local test database confirms the schema objects and tests; production application has not yet occurred.</p>
+
+  <div class="page-break"></div>
+  <h2>4. Payment security audit</h2>
+  <h3>Signature verification and webhook replay protection</h3>
+  <ul>
+    <li>Webhook signatures use HMAC-SHA256 over <code>timestamp + raw body</code> with constant-time comparison and a five-minute timestamp tolerance (<code>server/cashfree.ts:13</code>, <code>:257-275</code>). Event keys are SHA-256 hashes of the raw body.</li>
+    <li>Raw bodies are preserved through the Netlify function boundary and Express raw middleware. Webhook routes are the only API paths that skip Netlify Identity authentication, and they still require valid signatures (<code>netlify/functions/api.mts:11-16</code>, <code>server/api.ts:47-53</code>).</li>
+    <li>Duplicate webhooks are blocked by a unique <code>(provider, event_key)</code> index and <code>onConflictDoNothing()</code> inside the same transaction that updates payment state (<code>server/upi-payments.ts:546-554</code>, <code>migration.sql:157</code>).</li>
+  </ul>
+  <h3>Idempotency and transaction accounting</h3>
+  <ul>
+    <li>Order and refund request keys are unique. Provider order creation and refund requests send idempotency keys, and payouts have unique refund, merchant and idempotency indexes.</li>
+    <li>Payment rows are locked with <code>FOR UPDATE</code>; ledger references are unique; paid and refund entries are posted atomically with state updates.</li>
+    <li>Provider verification checks provider order ID, amount, INR currency and provider payment/refund references before settlement.</li>
+    <li>Upstream provider failures now map uniformly to HTTP 502 through the general error path at <code>server/upi-payments.ts:220</code> and <code>:296</code>. Configuration-specific webhook errors still return 503 where no signing configuration exists (<code>server/upi-payments.ts:503-509</code>).</li>
+    <li>Finance responses omit provider secrets, and tests confirm that secrets are not present in the serialized view.</li>
+  </ul>
+  <h3>No credit from redirects or unverified notifications</h3>
+  <ul>
+    <li>No endpoint credits a wallet from a browser redirect, screenshot, QR scan or client-side success message.</li>
+    <li><code>verifyUpiOrder()</code> and the webhook handler both perform server-side Cashfree verification before calling <code>applyOrderStateTx()</code> or <code>applyRefundStateTx()</code> (<code>server/upi-payments.ts:503-555</code>, <code>:539-554</code>).</li>
+    <li>Row-level security restricts ledger and receipt inserts to staff/provider scopes, so a player scope cannot mint balance directly (<code>migration.sql:171</code>).</li>
+  </ul>
+
+  <h2>5. Issues found</h2>
+  <table>
+    <thead>
+      <tr><th>Status</th><th>Severity</th><th>Finding</th><th>Location / action</th></tr>
+    </thead>
+    <tbody>
+      <tr>
+        <td><span class="badge fixed">Fixed</span></td>
+        <td>Medium</td>
+        <td>Weakened reconciliation currency assertion masked a missing <code>currency</code> field.</td>
+        <td>Restored strict assertion at <code>tests/volta.test.mjs:632</code>; added <code>currency: 'INR'</code> at <code>server/upi-payments.ts:568</code>.</td>
+      </tr>
+      <tr>
+        <td><span class="badge fixed">Fixed</span></td>
+        <td>Medium</td>
+        <td>Provider error mapping special-cased HTTP 503, a value used by tests, instead of using general behavior.</td>
+        <td>Removed the branch at <code>server/upi-payments.ts:220</code> and <code>:296</code>; provider failures now return 502.</td>
+      </tr>
+      <tr>
+        <td><span class="badge open">Open</span></td>
+        <td>Medium</td>
+        <td>Live settlement gating differs from activation gating. <code>liveApproved()</code> checks live environment plus configured credentials; order creation additionally requires <code>VOLTA_LIVE_PAYMENTS_ENABLED</code>, but verification, webhooks and refunds can still mutate live records when credentials are live-configured after the activation flag or database setting is disabled.</td>
+        <td><code>server/upi-payments.ts:29-32</code>. Document and decide intended behavior before live activation.</td>
+      </tr>
+      <tr>
+        <td><span class="badge open">Open</span></td>
+        <td>Medium</td>
+        <td>Webhook secret falls back to client secret when <code>CASHFREE_WEBHOOK_SECRET</code> is absent, so <code>webhookConfigured</code> can report true without a dedicated webhook secret.</td>
+        <td><code>server/cashfree.ts:41</code>. Configure an explicit <code>CASHFREE_WEBHOOK_SECRET</code> for Phase 2.</td>
+      </tr>
+      <tr>
+        <td><span class="badge open">Open</span></td>
+        <td>Low</td>
+        <td>Player-scope RLS policies are <code>FOR ALL</code> on own payment orders and refunds. Ledger and receipt inserts remain restricted, but player scope should ideally be select/insert only.</td>
+        <td><code>migration.sql:172</code>, <code>:177</code>.</td>
+      </tr>
+      <tr>
+        <td><span class="badge open">Open</span></td>
+        <td>Low</td>
+        <td>Partial refunds are single-shot: the active-refund query and unique index include <code>succeeded</code>, so after a partial refund the order shows <code>partially_refunded</code> but a further refund request is rejected.</td>
+        <td><code>server/upi-payments.ts:325-326</code>, <code>migration.sql:155</code>.</td>
+      </tr>
+    </tbody>
+  </table>
+
+  <h2>6. Verification results</h2>
+  <table>
+    <thead>
+      <tr><th>Check</th><th>Result</th></tr>
+    </thead>
+    <tbody>
+      <tr><td><code>VOLTA_TEST_DB_URL='postgres://volta_app@127.0.0.1:55432/volta_test' npm test</code></td><td class="good">34 tests passed, 6 suites, 0 failed, 0 skipped</td></tr>
+      <tr><td><code>npm run build</code></td><td class="good">Production Vite build succeeded</td></tr>
+      <tr><td>Local PostgreSQL schema check</td><td class="good">7 payment tables, 11 payment triggers present</td></tr>
+      <tr><td>Migration destructive-statement scan</td><td class="good">No top-level DROP / TRUNCATE / DELETE statements</td></tr>
+      <tr><td>Currency assertion verification</td><td class="good">Strict assertion passes; summary includes <code>currency: 'INR'</code></td></tr>
+      <tr><td>Provider 503 special-case scan</td><td class="good">Removed; general 502 mapping present at lines 220 and 296</td></tr>
+    </tbody>
+  </table>
+
+  <h2>7. Remaining blockers and open items</h2>
+  <ul>
+    <li><strong>No payment credentials or activation flags are configured.</strong> The Netlify site environment and team environment return <code>[]</code>, and the workspace shell has all <code>CASHFREE_*</code>, <code>VOLTA_LIVE_PAYMENTS_ENABLED</code>, <code>VOLTA_PUBLIC_URL</code>, <code>NETLIFY_DB_URL</code> and <code>VOLTA_BANK_ENCRYPTION_KEY</code> variables unset. These must be configured in Netlify environment settings, not in chat.</li>
+    <li><strong>No deployment has occurred.</strong> All Phase 1 work remains uncommitted/untracked on <code>feat/real-money-upi-payments</code> at <code>7664d3ce6c6f10800f51ab604b3ef4c0ff2a39ce</code>; the server payment code and migration are not in production until an approved commit, push, deploy and database migration run.</li>
+    <li><strong>Provider authorization and sandbox acceptance remain unverified.</strong> The Cashfree webhook URL to register is <code>https://volta-gaming-platform-6i2h.netlify.app/api/payments/provider/webhook</code>, but it must be configured after deployment and tested with a &#8377;1 sandbox payment, failure, expiry, duplicate webhook, refund and reconciliation checks.</li>
+    <li><strong>Independent verification required by the instructions is still pending.</strong> Live processing must remain disabled until implementation, provider authorization, deployment configuration and sandbox acceptance are independently reviewed.</li>
+  </ul>
+
+  <div class="assumption">
+    <strong>Assumption:</strong> Assumed: reconciliation summaries are part of the INR API contract, so adding <code>currency: 'INR'</code> to <code>daySummary()</code> is the correct fix rather than keeping the test fallback.
+  </div>
+
+  <footer>
+    VOLTA Phase 2 readiness audit &middot; Generated from the existing working tree on 24 December 2026 &middot; No commit, push, deploy or live activation was performed.
+  </footer>
+</main>
+</body>
+</html>

@@ -1,13 +1,16 @@
 import { getUser, login, logout } from '@netlify/identity';
-import { processAuthCallback } from './auth.js';
+import { authErrorText, processAuthCallback } from './auth.js';
 import { api, brand, cents, date, errorText, escapeHtml as escape, human, icon, money as formatAmount, notice } from './shared.js';
 import { bankData, bankForm, bankPreview, bankRecords, bankVerificationNote, bankingUnavailable } from './banking.js';
+import { formatInr } from './wallet-policy.js';
 
 const root = document.querySelector('#admin-app');
-const tabs = [['overview','Overview'],['payments','Transactions & refunds'],['banking','My Bank Accounts'],['user-banking','User Bank Accounts'],['players','Players'],['rounds','Betting'],['payouts','Payouts'],['games','Game configuration'],['risk','Fraud alerts'],['audit','Audit logs']];
+const tabs = [['overview','Overview'],['finance','Financial Management'],['payments','Transactions & refunds'],['banking','My Bank Accounts'],['user-banking','User Bank Accounts'],['players','Players'],['rounds','Betting'],['payouts','Payouts'],['games','Game configuration'],['risk','Fraud alerts'],['audit','Audit logs']];
 let data;
 let status;
 let banking;
+let finance;
+let financeDay;
 let bankEditor;
 let tab='overview';
 let mode='live';
@@ -25,7 +28,7 @@ const money = (value) => formatAmount(value, mode);
 
 function allowedTabs() {
   const flags = {
-    overview:true, payments:has('volta-finance','volta-auditor'), banking:has('volta-admin'), 'user-banking':has('volta-admin'), players:has('volta-risk','volta-auditor'),
+    overview:true, finance:has('volta-finance','volta-auditor','volta-admin'), payments:has('volta-finance','volta-auditor'), banking:has('volta-admin'), 'user-banking':has('volta-admin'), players:has('volta-risk','volta-auditor'),
     rounds:has('volta-games','volta-finance','volta-risk','volta-auditor'), payouts:has('volta-finance','volta-auditor'),
     games:has('volta-games','volta-auditor'), risk:has('volta-risk','volta-auditor'), audit:has('volta-auditor'),
   };
@@ -44,8 +47,81 @@ function bankingScreen() {
     ${bankVerificationNote}<p class="notice info">Bank verification, INR payments, UPI processing, and settlements are disabled.</p>`;
 }
 
+function financeScreen() {
+  if (!finance) return `${heading('Financial Management','Non-gaming UPI payments in INR.')}${none('Financial data could not be loaded for this account. Refresh to try again.')}`;
+  const provider = finance.provider;
+  const settings = finance.settings;
+  const admin = has('volta-admin');
+  const financeRole = has('volta-finance');
+  const report = financeDay?.mode===mode ? financeDay.report : finance.reconciliation.today;
+  const stamp = (value) => value ? date(value) : '—';
+  const short = (value) => String(value ?? '').slice(0, 8);
+  const refundActions = (row) => {
+    if (!financeRole) return '';
+    if (row.status==='requested') return button(`finance:refundapprove:${row.id}`,'Approve')+button(`finance:refundreject:${row.id}`,'Reject');
+    if (['approved','processing','failed'].includes(row.status)) return button(`finance:refundprocess:${row.id}`,'Process refund');
+    return '';
+  };
+  const providerBox = `<div class="finance-box">
+    <h3>Payment provider</h3>
+    <p class="finance-meta">${escape(provider.provider)} · ${provider.environment==='live'?badge('Live'):badge('Sandbox')} · ${provider.configured?badge('Credentials configured'):badge('Credentials missing')} · ${provider.webhookConfigured?badge('Webhook secret set'):badge('Webhook secret missing')}</p>
+    <p class="finance-meta">${provider.liveAllowed?badge('Live mode approved on server'):badge('Live mode locked')} · UPI purpose: ${escape(provider.purpose)} · minimum ${formatInr(provider.minAmounts.sandbox)} sandbox / ${formatInr(provider.minAmounts.live)} live, maximum ₹1,00,000.00.</p>
+    <p class="finance-meta">Processing: ${settings.processingEnabled?badge('Enabled'):badge('Disabled')} · Live processing: ${settings.liveProcessingEnabled?badge('Enabled'):badge('Disabled')}</p>
+    ${admin?`<div class="upi-row-actions">${button(`finance:processing:${settings.processingEnabled?'off':'on'}`,settings.processingEnabled?'Disable processing':'Enable processing')}${provider.liveAllowed?button(`finance:live:${settings.liveProcessingEnabled?'off':'on'}`,settings.liveProcessingEnabled?'Disable live processing':'Enable live processing'):''}</div>`:''}
+    <p class="finance-note">Provider secrets, signing keys and bank credentials stay on the server and are never shown here. Live processing requires server configuration plus the environment approval flag.</p>
+  </div>`;
+  const reportBox = `<div class="finance-box">
+    <h3>Daily reconciliation · ${escape(report.date)}</h3>
+    <p class="finance-meta">Paid orders: ${report.ordersPaid} (${formatInr(report.paidPaise)}) · Settled refunds: ${report.refundsSucceeded} (${formatInr(report.refundedPaise)}) · Net: ${formatInr(report.netPaise)}</p>
+    <p class="finance-meta">Ledger postings: ${report.ledgerPostings} · Customer available balance: ${formatInr(report.ledgerAvailablePaise)} · Clearing: ${formatInr(report.ledgerClearingPaise)} · Receipts: ${report.receipts} · Refund entries: ${report.refundEntries}</p>
+    <p class="finance-meta">${report.balanced?badge('Ledger balanced'):badge('Ledger issue')}${report.issues?.length?` ${report.issues.map(issue=>`<span class="notice error">${escape(issue)}</span>`).join(' ')}`:''}</p>
+    <form id="finance-day-form" data-mode="${escape(mode)}" class="finance-day-form"><label>Report date <input type="date" name="date" value="${escape(report.date)}" required></label><button type="submit" class="button secondary small">View day</button>${financeRole||has('volta-auditor')||admin?button('finance:reconcile:now','Reconcile pending'):''}</form>
+    ${records(finance.reconciliation.last7.map(day=>record(`${escape(day.date)} · net ${formatInr(day.netPaise)}`,`Paid ${day.ordersPaid} orders (${formatInr(day.paidPaise)}) · ${day.refundsSucceeded} refunds (${formatInr(day.refundedPaise)}) · ${day.ledgerPostings} ledger postings`)),'No reconciliation history yet.')}
+  </div>`;
+  const orderRows = records(finance.orders.slice(0,40).map(row=>record(
+    `${formatInr(row.amount)} · ${escape(human(row.status))}`,
+    `Order ${escape(row.id)} · user ${escape(short(row.userId))} · ${escape(row.channel)} · provider ${escape(row.providerOrderId ?? '—')} · ${stamp(row.createdAt)}`,
+    `${row.providerPaymentId?`<small>Payment ${escape(row.providerPaymentId)}</small>`:''}${badge(human(row.status))}`
+  )),'No UPI payment orders in this mode yet.');
+  const refundRows = records(finance.refunds.slice(0,40).map(row=>record(
+    `${formatInr(row.amount)} · ${escape(human(row.status))}`,
+    `Refund ${escape(row.id)} · order ${escape(row.orderId)} · ${escape(row.reason)} · ${stamp(row.createdAt)}`,
+    `${badge(human(row.status))}${refundActions(row)}`
+  )),'No refund requests in this mode yet.');
+  const payoutRows = records(finance.payouts.slice(0,40).map(row=>record(
+    `${formatInr(row.amount)} · ${escape(human(row.status))}`,
+    `Payout ${escape(row.id)} · refund ${escape(row.refundId)} · provider refund ${escape(row.providerRefundId ?? row.merchantRefundId)} · ${stamp(row.createdAt)}`,
+    `${badge(human(row.status))}`
+  )),'No refund payouts in this mode yet.');
+  const failedRows = records(finance.failedOrders.slice(0,30).map(row=>record(
+    `${formatInr(row.amount)} · ${escape(human(row.status))}`,
+    `Order ${escape(row.id)} · ${escape(row.providerOrderId ?? '—')} · ${escape(row.failureReason ?? 'No provider reason recorded.')} · ${stamp(row.createdAt)}`,
+    badge(human(row.status))
+  )),'No failed or expired UPI payments in this mode.');
+  const webhookRows = records(finance.webhookEvents.slice(0,40).map(row=>record(
+    `${escape(row.outcome)} · ${escape(row.eventType)}`,
+    `${escape(row.id)} · order ${escape(row.providerOrderId ?? '—')} · payment ${escape(row.providerPaymentId ?? '—')} · signature ${row.signatureVerified?'verified':'unverified'} · ${stamp(row.receivedAt)}`,
+    `${badge(row.outcome)}<small>${escape(JSON.stringify(row.summary).slice(0,160))}</small>`
+  )),'No webhook events recorded in this mode yet.');
+  const auditRows = records(finance.audit.slice(0,50).map(row=>record(
+    escape(row.action),
+    `${stamp(row.createdAt)} · actor ${escape(short(row.actor))} · target ${escape(row.target)}`,
+    `<small>${escape(JSON.stringify(row.detail).slice(0,160))}</small>`
+  )),'No payment audit entries in this mode yet.');
+  return `${heading('Financial Management','Non-gaming UPI payments, refunds, reconciliation and audit history in INR. Customer payment balances are separate from VOLTA gameplay and can never fund stakes or winnings.')}
+    ${mode==='sandbox'?'<p class="notice info">Sandbox mode: test payments only. The ₹1 test minimum applies only to sandbox; live mode requires a ₹500 minimum.</p>':''}
+    <div class="finance-grid">${providerBox}${reportBox}</div>
+    <section class="finance-section"><h3>Payment transaction history</h3>${orderRows}</section>
+    <section class="finance-section"><h3>Refund management</h3>${refundRows}</section>
+    <section class="finance-section"><h3>Refund payout status</h3>${payoutRows}</section>
+    <section class="finance-section"><h3>Failed transaction monitoring</h3>${failedRows}</section>
+    <section class="finance-section"><h3>Webhook event logs</h3>${webhookRows}</section>
+    <section class="finance-section"><h3>Audit history</h3>${auditRows}</section>`;
+}
+
 function screen() {
   switch(tab) {
+    case 'finance': return financeScreen();
     case 'banking': return bankingScreen();
     case 'user-banking': return bankingScreen();
     case 'payments': return `<h2>Payment requests</h2><p class="dialog-intro">Latest 75 requests. Approval does not send money; dispatch and verified settlement are separate actions.</p>${records(data.payments.map(row=>{
@@ -91,6 +167,10 @@ async function load() {
   data=records;
   status=availability;
   banking=bankStatus;
+  const financeAllowed = ['volta-admin','volta-finance','volta-auditor'].some(role=>data.roles.includes(role));
+  finance = financeAllowed ? await api(`/admin/finance?mode=${mode}`).catch(()=>null) : null;
+  if (version!==generation) return;
+  financeDay = financeDay?.mode===mode ? financeDay : null;
   render();
 }
 
@@ -102,19 +182,25 @@ function entry(text='') {
 
 root.addEventListener('submit', async event=>{
   const form=event.target;
-  if (form.id!=='ops-login'&&!form.dataset.game&&!form.dataset.bankForm) return;
+  if (form.id!=='ops-login'&&form.id!=='finance-day-form'&&!form.dataset.game&&!form.dataset.bankForm) return;
   event.preventDefault();
   const submitter=event.submitter;
   submitter.disabled=true;
   const values=new FormData(form);
   try {
     if (form.id==='ops-login') {await login(values.get('email'),values.get('password'));await load();}
-    else if (form.dataset.bankForm) {
+    else if (form.id==='finance-day-form') {
+      const day = String(values.get('date')||'');
+      const report = await api(`/admin/finance/reconciliation?mode=${form.dataset.mode}&date=${encodeURIComponent(day)}`);
+      financeDay = {mode: form.dataset.mode, report};
+      render();
+      notice(document.querySelector('#ops-notice'), `Reconciliation loaded for ${report.date}.`, 'info');
+    } else if (form.dataset.bankForm) {
       const account = bankEditor?.account;
       await api('/admin/banking',{...Object.fromEntries(values),action:bankEditor?.remove?'remove':account?'edit':'add',id:account?.id,revision:account?.revision});
       form.reset(); bankEditor=null; await load(); notice(document.querySelector('#ops-notice'),'Bank account updated.','info');
     } else {await api(`/admin/games/${form.dataset.game}`,{mode,enabled:values.has('enabled'),maximum:cents(values.get('maximum'))});await load();notice(document.querySelector('#ops-notice'),'Game configuration updated.','info');}
-  } catch(error){notice(document.querySelector('#ops-notice'),errorText(error));}
+  } catch(error){notice(document.querySelector('#ops-notice'),form.id==='ops-login'?authErrorText(error):errorText(error));}
   finally{submitter.disabled=false;}
 });
 
@@ -126,7 +212,7 @@ root.addEventListener('click',async event=>{
   const previousMode=mode;
   target.disabled=true;
   try{
-    if(action==='logout'){generation++;await logout();data=null;banking=null;bankEditor=null;entry();return;}
+    if(action==='logout'){generation++;await logout();data=null;banking=null;finance=null;financeDay=null;bankEditor=null;entry();return;}
     if(action==='bank'){
       const account=banking.accounts.find(item=>item.id===target.dataset.bankId);
       if (id==='verify'||id==='primary') {
@@ -138,6 +224,29 @@ root.addEventListener('click',async event=>{
       }
       return;
     }
+    if(action==='finance'){
+      if(id==='processing'||id==='live'){
+        await api('/admin/finance/settings',id==='processing'?{processingEnabled:operation==='on'}:{liveProcessingEnabled:operation==='on'});
+        await load();notice(document.querySelector('#ops-notice'),'Payment processing settings updated.','info');return;
+      }
+      if(id==='refundapprove'||id==='refundreject'){
+        const reviewed=await api(`/admin/finance/refunds/${operation}/review`,{decision:id==='refundapprove'?'approve':'reject'});
+        await load();
+        const warning=reviewed?.warning?` ${reviewed.warning}`:'';
+        notice(document.querySelector('#ops-notice'),`Refund ${id==='refundapprove'?'approved':'rejected'}.${warning}`,warning?'error':'info');return;
+      }
+      if(id==='refundprocess'){
+        const processed=await api(`/admin/finance/refunds/${operation}/process`,{});
+        await load();
+        const warning=processed?.warning||'';
+        notice(document.querySelector('#ops-notice'),warning||`Refund status: ${human(processed?.refund?.status)}.`,warning?'error':'info');return;
+      }
+      if(id==='reconcile'){
+        const run=await api('/admin/finance/reconcile',{mode});
+        await load();
+        notice(document.querySelector('#ops-notice'),`Reconciled ${run.ordersChecked} orders and ${run.refundsChecked} refunds; ${run.errors.length} provider errors.`,run.errors.length?'error':'info');return;
+      }
+    }
     if(action==='mode')mode=id;
     const result=action==='payment'?await api(`/admin/payments/${id}/${operation}`,{mode}):action==='player'?await api(`/admin/players/${id}`,{suspended:operation==='true'}):null;
     await load();
@@ -148,4 +257,4 @@ root.addEventListener('click',async event=>{
 
 entry();
 try {const callback=await processAuthCallback();if(callback?.user || await getUser()) await load();}
-catch(error){entry(errorText(error));}
+catch(error){entry(authErrorText(error));}

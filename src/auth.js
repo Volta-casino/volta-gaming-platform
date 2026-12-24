@@ -2,6 +2,11 @@ import { handleAuthCallback } from '@netlify/identity';
 
 const clearAuthFragment = () => history.replaceState(history.state, '', location.pathname + location.search);
 
+export const authErrorText = (error) => {
+  const unavailable = [404, 405, 501, 502, 503].includes(error?.status) || error instanceof TypeError || /unexpected token|not found|failed to fetch/i.test(error?.message ?? '');
+  return unavailable ? 'Netlify Identity is not available in this preview. Sign in from the deployed Netlify site.' : error?.message || 'Something went wrong. Please try again.';
+};
+
 export async function processAuthCallback() {
   const params = new URLSearchParams(location.hash.slice(1));
   if (params.has('confirmation_token')) {
