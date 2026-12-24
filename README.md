@@ -4,7 +4,7 @@ VOLTA is a gaming lobby and operations console with a server-authoritative game 
 
 ## Run locally
 
-Use Node.js 24+, the Netlify CLI, and the linked VOLTA project. Run `npm ci` followed by `netlify dev --port 8889` from the project root. The lobby is at `/`, staff sign-in is at `/admin/`, and the public environment flags are at `/api/status`. Netlify Database supplies the application connection; do not provide a browser database credential. Identity email flows and staff permissions must be verified on a deployed, access-controlled environment. Run isolated game, accounting, and security unit tests with `npm test`.
+Use Node.js 24+, the Netlify CLI, and the linked VOLTA project. Run `npm ci` followed by `netlify dev --port 8889` from the project root. The lobby is at `/`, staff sign-in is at `/admin/`, and the public environment flags are at `/api/status`. Netlify Database supplies the application connection through `NETLIFY_DB_URL`; do not provide a browser database credential. The database client is created on first use, so `npm test` runs without `NETLIFY_DB_URL`, while runtime database calls still require it. Identity email flows and staff permissions must be verified on a deployed, access-controlled environment. Run isolated game, accounting, and security unit tests with `npm test`.
 
 The frontend is Vite with HTML, CSS, and ES modules. Netlify Functions run the Node.js/Express API and use Netlify Identity for confirmed player accounts and staff role claims. Drizzle and managed PostgreSQL store all durable state. Game images are served through Netlify Image CDN. The Aviator implementation is a single-player target selected before the draw, not a shared real-time crash game.
 

@@ -8,7 +8,7 @@ export const config: Config = {path:['/api/*'], preferStatic:false};
 
 export default async function api(request: Request, context: Context) {
   const url = new URL(request.url);
-  const webhook = url.pathname === '/api/payments/webhook';
+  const webhook = url.pathname === '/api/payments/webhook' || url.pathname === '/api/payments/provider/webhook';
   const publicStatus = url.pathname === '/api/status' && request.method === 'GET';
   const respond = (status: number, error: string) => Response.json({error}, {status, headers:{'Cache-Control':'no-store'}});
   if (!['GET','HEAD','POST'].includes(request.method)) return respond(405, 'Method not allowed.');

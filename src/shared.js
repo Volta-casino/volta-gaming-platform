@@ -9,8 +9,9 @@ export const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, cha
 export const money = formatAmount;
 export const date = (value) => value ? new Intl.DateTimeFormat('en-US', {dateStyle:'medium',timeStyle:'short'}).format(new Date(value)) : '—';
 export const human = (value) => String(value ?? '').replaceAll('_', ' ');
-export const image = (name, width) => `/.netlify/images?url=/img/${name}.jpg&w=${width}&fm=webp`;
+export const image = (name) => `/img/${name}.jpg`;
 export const errorText = (error) => error?.message || 'Something went wrong. Please try again.';
+export const clientRejected = (error) => Number.isInteger(error?.status) && error.status >= 400 && error.status < 500;
 
 export const cents = toMinorUnits;
 

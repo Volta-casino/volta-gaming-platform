@@ -16,3 +16,21 @@ export const paymentLimits = {
   deposit: {min: 1_000 * centsPerUnit, max: maximum},
   withdrawal: {min: centsPerUnit, max: maximum},
 };
+
+export const upiPurpose = 'non_gaming_purchase';
+export const upiChannels = ['qrcode', 'intent'];
+export const upiMaximum = 100_000 * centsPerUnit;
+export const upiLimits = {
+  sandbox: {min: 1 * centsPerUnit, max: upiMaximum},
+  live: {min: 500 * centsPerUnit, max: upiMaximum},
+};
+export const formatInr = (minor) => rupees.format(Number(minor) / centsPerUnit);
+
+export function checkUpiAmount(mode, amountPaise) {
+  if (mode !== 'sandbox' && mode !== 'live') return 'Choose a valid payment mode.';
+  if (!Number.isInteger(amountPaise) || amountPaise < upiLimits[mode].min) {
+    return mode === 'sandbox' ? 'The minimum UPI test payment is ₹1.00.' : 'The minimum UPI top-up is ₹500.00.';
+  }
+  if (amountPaise > upiLimits[mode].max) return 'The maximum UPI payment is ₹1,00,000.00.';
+  return null;
+}

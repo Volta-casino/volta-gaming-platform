@@ -1,9 +1,9 @@
 import { acceptInvite, getUser, login, logout, requestPasswordRecovery, signup, updateUser } from '@netlify/identity';
-import { processAuthCallback } from './auth.js';
+import { authErrorText, processAuthCallback } from './auth.js';
 import { catalogue } from './catalogue.js';
-import { api, brand, cents, date, errorText, escapeHtml as escape, human, icon, image, money as formatAmount, notice } from './shared.js';
+import { api, brand, cents, clientRejected, date, errorText, escapeHtml as escape, human, icon, image, money as formatAmount, notice } from './shared.js';
 import { bankData, bankForm, bankPreview, bankRecords, bankVerificationNote, bankingUnavailable } from './banking.js';
-import { centsPerUnit, paymentLimits } from './wallet-policy.js';
+import { centsPerUnit, formatInr, paymentLimits } from './wallet-policy.js';
 
 const app = document.querySelector('#app');
 const filters = [['All games','Grid2X2'],['Crash','Flame'],['Instant','Zap'],['Slots','Dices'],['Draw','Crosshair']];
@@ -18,6 +18,10 @@ let current = null;
 let paymentAttempt = null;
 let inviteToken = null;
 let bankingView = null;
+let upiWallet = null;
+let upiOrder = null;
+let upiAttempt = null;
+let upiViewMode = 'sandbox';
 
 app.innerHTML = `
   <aside class="sidebar" id="sidebar" aria-label="Main navigation">
@@ -113,7 +117,7 @@ function showAuth(kind, next = null) {
     <form id="auth-form" data-kind="${kind}" data-next="${escape(next)}" class="form-stack">
       ${reset ? '' : '<label>Email address<input name="email" type="email" autocomplete="email" required></label>'}
       ${recovery ? '' : `<label>Password<input name="password" type="password" autocomplete="${registration||reset?'new-password':'current-password'}" ${registration||reset?'minlength="12"':''} required></label>`}
-      <button class="button primary">${registration ? 'Create account' : recovery ? 'Send recovery email' : reset ? 'Change password' : 'Log in'} ${icon('ArrowRight')}</button>${message}
+      <button type="submit" class="button primary">${registration ? 'Create account' : recovery ? 'Send recovery email' : reset ? 'Change password' : 'Log in'} ${icon('ArrowRight')}</button>${message}
     </form>${reset ? '' : `<div class="dialog-links"><button data-action="${registration||recovery?'login':'signup'}" class="text-button">${registration||recovery?'Back to log in':'Create an account'}</button>${!registration&&!recovery?'<button class="text-button" data-action="recover">Forgot password?</button>':''}</div>`}`);
 }
 
@@ -128,16 +132,84 @@ function showFairness() {
     <button class="button primary" data-action="history">${icon('History')} Round history</button>`);
 }
 
+function renderUpiWallet(upi, mode) {
+  if (!upi || upi.error) return `<section class="upi-panel" aria-label="INR UPI payments"><h3>INR UPI payments</h3><p class="notice error">${escape(upi?.error ?? 'UPI payments are unavailable.')}</p></section>`;
+  const min = formatInr(upi.limits.min);
+  const ready = Boolean(upi.provider.ready && upi.processingEnabled && !session.suspended && !(mode === 'live' && upi.liveLocked));
+  const blocked = session.suspended ? 'This account is restricted.' : mode === 'live' && upi.liveLocked ? 'Live payments are locked until provider credentials and activation are approved.' : !upi.provider.ready ? 'Cashfree credentials are required for this environment.' : !upi.processingEnabled ? 'Payment processing is disabled by VOLTA finance.' : '';
+  const featured = upiOrder && upiOrder.mode === mode && ['created', 'pending'].includes(upiOrder.status) ? upiOrder : null;
+  const qr = featured?.qrImage && /^data:image\/(png|jpeg);base64,/i.test(featured.qrImage) ? `<img class="upi-qr" src="${escape(featured.qrImage)}" alt="UPI QR code for ${escape(formatInr(featured.amount))}" width="220" height="220">` : '';
+  const intent = featured?.upiIntent ? `<a class="text-button upi-intent" href="${escape(featured.upiIntent)}" target="_blank" rel="noreferrer">Open UPI app / intent link</a>` : '';
+  const recentStatus = upi.orders.slice(0, 5);
+  return `<section class="upi-panel" aria-label="INR UPI payments">
+    <div class="upi-heading"><div><div class="eyebrow">INR PAYMENTS</div><h3>Account balance</h3></div><span class="state-tag">${escape(upi.mode === 'live' ? 'Live mode' : 'Sandbox mode')}</span></div>
+    <p class="dialog-intro">Separate from game test units and game balances. UPI payments cover permitted non-gaming purchases only; gaming credits, deposits and winnings cannot be cashed out here.</p>
+    <div class="balance-grid"><div><span>Account balance</span><strong>${formatInr(upi.balance)}</strong></div><div><span>Minimum payment</span><strong>${min}</strong></div></div>
+    <h3>Add Money</h3>
+    <form id="upi-order-form" data-mode="${escape(mode)}" class="form-stack upi-form">
+      <div class="upi-form-row">
+        <label>Amount (INR)<input name="amount" type="text" inputmode="decimal" pattern="\\d+(\\.\\d{1,2})?" value="${mode === 'sandbox' ? '1.00' : '500.00'}" required ${ready ? '' : 'disabled'}></label>
+        <label>UPI method<select name="channel" ${ready ? '' : 'disabled'}><option value="qrcode">UPI QR</option><option value="intent">UPI intent link</option></select></label>
+      </div>
+      <label>Mobile number (optional, for UPI)<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="10-digit mobile number" ${ready ? '' : 'disabled'}></label>
+      <button class="button primary" type="submit" ${ready ? '' : 'disabled'}>${icon('ArrowDownLeft')} Create UPI payment order</button>
+      <p class="dialog-intro">${mode === 'sandbox' ? `Sandbox test payment, minimum ${min}. No real money is taken.` : `Live INR top-up, minimum ${min}.`} Status changes only after server-side verification or a signed webhook re-checked with Cashfree.</p>
+      ${blocked ? `<p class="notice info">${escape(blocked)}</p>` : ''}
+    </form>
+    <h3>Payment Status</h3>
+    ${featured ? `<div class="upi-box">
+      <div><strong>${formatInr(featured.amount)} · ${escape(human(featured.status))}</strong><small>Order ${escape(featured.id)} · expires ${date(featured.expiresAt)}</small></div>
+      ${qr}${intent}
+      <div class="wallet-actions"><button class="button secondary" type="button" data-action="upi:verify" data-order="${escape(featured.id)}" data-mode="${escape(mode)}">${icon('ShieldCheck')} Verify payment</button><button class="text-button" type="button" data-action="wallet:${escape(mode)}">Refresh</button></div>
+      <p class="dialog-intro">A redirect, screenshot or QR scan is not proof of payment. Your balance updates only after Cashfree confirms the payment server-side.</p>
+    </div>` : ''}
+    ${recentStatus.length ? `<div class="record-list">${recentStatus.map(order => `<div class="record"><div><strong>${formatInr(order.amount)} · ${escape(human(order.status))}</strong><small>${escape(order.id)} · ${date(order.createdAt)}${order.expired ? ' · expired' : ''}</small></div><div class="upi-row-actions">${['created', 'pending'].includes(order.status) ? `<button class="button secondary small" type="button" data-action="upi:verify" data-order="${escape(order.id)}" data-mode="${escape(mode)}">Verify</button>` : ''}</div></div>`).join('')}</div>` : '<div class="empty">No UPI payment orders yet.</div>'}
+    <h3>Payment Methods</h3>
+    <div class="record-list">${upi.methods.map(method => `<div class="record"><div><strong>${escape(method.label)} · ${escape(method.provider)}</strong><small>${escape(method.channels.join(' / '))} · ${escape(method.currency)} · Refunds: ${escape(method.refundDestination)}</small></div><span class="state-tag">${escape(method.status)}</span></div>`).join('')}</div>
+    <h3>Transaction History</h3>
+    ${upi.orders.length ? `<div class="record-list">${upi.orders.map(order => `<div class="record"><div><strong>${formatInr(order.amount)} · ${escape(human(order.status))}</strong><small>${escape(order.id)} · ${date(order.createdAt)}${order.receipt ? ` · Receipt ${escape(order.receipt.receiptNo)}` : ''}${order.refund ? ` · Refund ${escape(human(order.refund.status))}` : ''}</small></div><div class="upi-row-actions">${order.receipt ? `<button class="button secondary small" type="button" data-action="upi:receipt" data-order="${escape(order.id)}" data-mode="${escape(mode)}">Receipt</button>` : ''}${order.status === 'paid' && !order.refund ? `<button class="button secondary small" type="button" data-action="upi:refund" data-order="${escape(order.id)}" data-mode="${escape(mode)}">Request refund</button>` : ''}</div></div>`).join('')}</div>` : '<div class="empty">No UPI transactions yet.</div>'}
+    <h3>Refund Requests</h3>
+    ${upi.refunds.length ? `<div class="record-list">${upi.refunds.map(refund => `<div class="record"><div><strong>${formatInr(refund.amount)} · ${escape(human(refund.status))}</strong><small>${escape(refund.reason)} · ${date(refund.createdAt)}${refund.failureReason ? ` · ${escape(refund.failureReason)}` : ''}</small></div><span class="state-tag">${escape(human(refund.status))}</span></div>`).join('')}</div>` : '<div class="empty">No refund requests. Refunds are reviewed by finance and return only to the original UPI payment method.</div>'}
+  </section>`;
+}
+
+function showUpiRefund(order, mode) {
+  show(`${title('INR PAYMENTS', 'Request a refund', `Refund ${formatInr(order.amount)} for order ${escape(order.id)}. Refunds are admin-reviewed and return only to the original UPI payment method.`)}
+    <form id="upi-refund-form" data-order="${escape(order.id)}" data-mode="${escape(mode)}" data-key="${crypto.randomUUID()}" class="form-stack">
+      <label>Refund reason<textarea name="reason" required minlength="3" maxlength="500" rows="3" placeholder="Explain why this non-gaming purchase should be refunded"></textarea></label>
+      <button type="submit" class="button primary">Submit refund request ${icon('ArrowRight')}</button>${message}
+    </form><button class="text-button" type="button" data-action="wallet:${escape(mode)}">Back to wallet</button>`);
+}
+
+async function showUpiReceipt(orderId, mode) {
+  const version = show(`${title('INR PAYMENTS', 'Payment receipt')}<div class="empty">Loading receipt…</div>`);
+  try {
+    const receipt = await api(`/payments/upi/receipts/${orderId}`);
+    if (version !== viewVersion || !panel.open) return;
+    dialogBody.innerHTML = `${title('INR PAYMENTS', 'Payment receipt', 'Receipt for a server-verified non-gaming UPI payment.')}
+      <div class="detail-box">${detail('Receipt number', `<code>${escape(receipt.receiptNo)}</code>`)}${detail('Amount', formatInr(receipt.amount))}${detail('Payment reference', `<code>${escape(receipt.providerPaymentId)}</code>`)}${detail('Paid at', date(receipt.paidAt))}${detail('Purpose', 'Non-gaming purchase')}${detail('Currency', 'INR')}</div>
+      <button class="button secondary" type="button" data-action="wallet:${escape(mode)}">Back to wallet</button>`;
+  } catch (error) {
+    if (version === viewVersion) dialogBody.innerHTML = `${title('INR PAYMENTS', 'Payment receipt')}<p class="notice error">${escape(errorText(error))}</p><button class="button secondary" type="button" data-action="wallet:${escape(mode)}">Back to wallet</button>`;
+  }
+}
+
 async function showWallet(mode) {
   if (!session) return showAuth('login','wallet');
   const version = show(`${title('ACCOUNT','My wallet')}<div class="empty">Loading your wallet…</div>`);
   try {
     status = await api('/status');
     mode = status.sandboxEnabled ? (mode ?? 'sandbox') : 'live';
-    const data = await api(`/wallet?mode=${mode}`);
+    const [data, upi] = await Promise.all([
+      api(`/wallet?mode=${mode}`),
+      api(`/payments/upi/wallet?mode=${mode}`).catch(error => ({error:errorText(error)})),
+    ]);
     if (version !== viewVersion || !panel.open) return;
     const money = (value) => formatAmount(value, mode);
     const limited = mode === 'live' || !status.sandboxPayments || session.suspended;
+    upiViewMode = mode;
+    upiWallet = upi.error ? null : upi;
+    if (upiOrder && upiOrder.mode !== mode) upiOrder = null;
     dialogBody.innerHTML = `${title('ACCOUNT','My wallet',mode==='sandbox'?'Test units only. No cash value.':'INR deposits, withdrawals, and payouts are disabled. No test units are included in this balance.')}
       ${status.sandboxEnabled?`<div class="filters wallet-tabs"><button class="filter ${mode==='sandbox'?'is-active':''}" data-action="wallet:sandbox" aria-pressed="${mode==='sandbox'}">Test units</button><button class="filter ${mode==='live'?'is-active':''}" data-action="wallet:live" aria-pressed="${mode==='live'}">${icon('LockKeyhole')} INR</button></div>`:''}
       <div class="balance-grid"><div><span>Available balance</span><strong>${money(data.available)}</strong></div><div><span>Pending outflows</span><strong>${money(data.pending)}</strong></div></div>
@@ -145,7 +217,8 @@ async function showWallet(mode) {
       ${mode==='sandbox'?`<div class="wallet-actions"><button class="button primary" data-action="payment:deposit" ${limited?'disabled':''}>${icon('ArrowDownLeft')} Test deposit</button><button class="button secondary" data-action="payment:withdrawal" ${limited?'disabled':''}>${icon('ArrowUpRight')} Test withdrawal</button>${!session.suspended?'<button class="text-button" data-action="grant">Claim 1,000 test units</button>':''}</div>`:`<button class="button secondary" data-action="banking">${icon('ShieldCheck')} Manage bank accounts</button>`}
       ${limited&&mode==='sandbox'?`<p class="notice info">${session.suspended?'This account is restricted.':'Test deposits and withdrawals require an approved sandbox gateway.'}</p>`:''}${message}
       <h3>Payment requests</h3>${data.payments.length?`<div class="record-list">${data.payments.map(row=>`<div class="record"><div><strong>${escape(human(row.kind))} · ${money(row.amount)}</strong><small>${escape(row.id)} · ${date(row.createdAt)}</small></div><div><span class="state-tag">${escape(row.status)}</span>${row.checkout?` <a class="text-button" href="${escape(row.checkout)}" rel="noreferrer">Checkout</a>`:''}</div></div>`).join('')}</div>`:'<div class="empty">No payment requests yet.</div>'}
-      <h3>Transaction history</h3>${data.entries.length?`<div class="record-list">${data.entries.map(row=>`<div class="record"><div><strong>${escape(human(row.kind))}</strong><small>${escape(row.id)} · ${date(row.createdAt)}</small></div><div><strong>${row.available>0?'+':''}${money(row.available)}</strong>${row.pending ? `<small>${row.pending>0?'+':''}${money(row.pending)} pending</small>`:''}</div></div>`).join('')}</div>`:'<div class="empty">No ledger movements in this wallet.</div>'}`;
+      <h3>Transaction history</h3>${data.entries.length?`<div class="record-list">${data.entries.map(row=>`<div class="record"><div><strong>${escape(human(row.kind))}</strong><small>${escape(row.id)} · ${date(row.createdAt)}</small></div><div><strong>${row.available>0?'+':''}${money(row.available)}</strong>${row.pending ? `<small>${row.pending>0?'+':''}${money(row.pending)} pending</small>`:''}</div></div>`).join('')}</div>`:'<div class="empty">No ledger movements in this wallet.</div>'}
+      ${renderUpiWallet(upi, mode)}`;
   } catch (error) { if (version===viewVersion) dialogBody.innerHTML = `${title('ACCOUNT','My wallet')}<p class="notice error">${escape(errorText(error))}</p>`; }
 }
 
@@ -244,6 +317,30 @@ function showSessionUnavailable(confirmed = false) {
     <div class="dialog-links"><button class="button primary" data-action="reload">Reload</button><button class="button subtle" data-action="logout">Sign out</button></div>`);
 }
 
+async function actionUpi(option, button) {
+  const mode = button.dataset.mode || upiViewMode;
+  if (option === 'verify') {
+    const version = viewVersion;
+    button.disabled = true;
+    try {
+      const order = await api(`/payments/upi/orders/${button.dataset.order}/verify`, {});
+      if (version !== viewVersion) return;
+      if (upiOrder?.id === order.id && !['created', 'pending'].includes(order.status)) upiOrder = null;
+      await showWallet(mode);
+      if (version + 1 === viewVersion) notice(dialogBody.querySelector('[data-notice]'), order.status === 'paid' ? 'Payment confirmed by the provider and recorded in your INR wallet.' : `Payment status: ${human(order.status)}.`, order.status === 'paid' ? 'info' : 'error');
+    } catch (error) {
+      if (version === viewVersion) notice(dialogBody.querySelector('[data-notice]'), errorText(error));
+    } finally { button.disabled = false; }
+    return;
+  }
+  if (option === 'refund') {
+    const order = upiWallet?.orders?.find(item => item.id === button.dataset.order);
+    if (!order) { notice(dialogBody.querySelector('[data-notice]'), 'That paid order is no longer available for a refund request.'); return; }
+    return showUpiRefund(order, mode);
+  }
+  if (option === 'receipt') return showUpiReceipt(button.dataset.order, mode);
+}
+
 async function action(value, button) {
   const [name, option] = value.split(':');
   if (['login','signup','recover'].includes(name)) return showAuth(name);
@@ -254,6 +351,7 @@ async function action(value, button) {
   if (name==='fairness') return showFairness();
   if (name==='wallet') return showWallet(option);
   if (name==='banking') return showBanking();
+  if (name==='upi') return actionUpi(option, button);
   if (name==='bank' && bankingView) {
     const account = bankingView.data.accounts.find(item=>item.id===button.dataset.bankId);
     if (option==='verify') {
@@ -309,7 +407,7 @@ document.addEventListener('keydown',event=>{if(event.key==='/'&&!panel.open&&!ev
 
 app.addEventListener('submit', async event => {
   const form = event.target;
-  if (!['auth-form','payment-form','game-form'].includes(form.id)&&!form.dataset.bankForm) return;
+  if (!['auth-form','payment-form','game-form','upi-order-form','upi-refund-form'].includes(form.id)&&!form.dataset.bankForm) return;
   event.preventDefault();
   const button = form.querySelector('button[type="submit"],button:not([type])');
   const target = dialogBody.querySelector('[data-notice]');
@@ -334,7 +432,7 @@ app.addEventListener('submit', async event => {
       try { await authenticate(); }
       catch (error) {
         if (version!==viewVersion) return;
-        if (error.status===401) throw new Error('Your sign-in was not accepted. Log in again on this site.');
+        if (clientRejected(error)) throw new Error('Your sign-in was not accepted. Log in again on this site.');
         showSessionUnavailable();
         return;
       }
@@ -347,6 +445,21 @@ app.addEventListener('submit', async event => {
       if (version!==viewVersion) return;
       await showBanking();
       if (version+1===viewVersion) notice(dialogBody.querySelector('[data-notice]'),'Bank account updated.','info');
+    } else if (form.id==='upi-order-form') {
+      const mode = form.dataset.mode;
+      const signature = JSON.stringify([mode,values.amount,values.channel,values.phone]);
+      if (upiAttempt?.signature!==signature) upiAttempt={signature,key:crypto.randomUUID()};
+      const order = await api('/payments/upi/orders',{mode,amount:values.amount,channel:values.channel,phone:values.phone||undefined,requestKey:upiAttempt.key});
+      upiAttempt=null;
+      upiOrder=order;
+      if (version!==viewVersion) return;
+      await showWallet(mode);
+      if (version+1===viewVersion) notice(dialogBody.querySelector('[data-notice]'),order.qrImage?'UPI QR created. Scan and pay in a UPI app, then verify payment status.':order.upiIntent?'UPI intent created. Complete the payment in a UPI app, then verify payment status.':'Payment order created. Complete the UPI payment, then verify payment status.','info');
+    } else if (form.id==='upi-refund-form') {
+      const refund = await api(`/payments/upi/orders/${form.dataset.order}/refund-requests`,{reason:values.reason,requestKey:form.dataset.key});
+      if (version!==viewVersion) return;
+      await showWallet(form.dataset.mode);
+      if (version+1===viewVersion) notice(dialogBody.querySelector('[data-notice]'),`Refund request ${refund.id} submitted for admin review. Refunds return only to the original UPI payment method.`,'info');
     } else if (form.id==='payment-form') {
       const kind = form.dataset.kind;
       const amount = cents(values.amount);
@@ -367,7 +480,7 @@ app.addEventListener('submit', async event => {
       current.result=result;
       drawGame();
     }
-  } catch (error) { notice(target,errorText(error)); }
+  } catch (error) { notice(target,form.id==='auth-form'?authErrorText(error):errorText(error)); }
   finally { button.disabled=false; }
 });
 
@@ -382,10 +495,10 @@ try {
   if (callback?.user || await getUser()) {
     try { await authenticate(); }
     catch (error) {
-      if (error.status===401 && callback?.type==='confirmation') {
+      if (clientRejected(error) && callback?.type==='confirmation') {
         showAuth('login');
         notice(dialogBody.querySelector('[data-notice]'),'Email confirmed. Log in to finish signing in on this site.','info');
-      } else if (error.status!==401) showSessionUnavailable(callback?.type==='confirmation');
+      } else if (!clientRejected(error)) showSessionUnavailable(callback?.type==='confirmation');
     }
   }
   if (callback?.type==='confirmation' && session) {
@@ -396,5 +509,5 @@ try {
 } catch (error) {
   if (await getUser()) await authenticate().catch(()=>{});
   showAuth('login');
-  notice(dialogBody.querySelector('[data-notice]'),errorText(error));
+  notice(dialogBody.querySelector('[data-notice]'),authErrorText(error));
 }
